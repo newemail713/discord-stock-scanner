@@ -41,6 +41,7 @@ jobs:
           python sniper_sma.py
           python sma20_mfi.py
           python fibonacci_scanner.py
+          python unusual_volume.py
 
       - name: Save updated market data
         run: |
