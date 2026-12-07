@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Daily Combo Scanner -> Discord webhook (Strat patterns).
+"""Daily Combo Scanner -> Discord webhook (High-Probability Strat patterns).
 
 pip install yfinance pandas requests tzdata
 1. Paste your webhook URL into WEBHOOK_URL below (keep it secret).
@@ -17,78 +17,129 @@ import requests
 import yfinance as yf
 
 # ---- settings ---------------------------------------------------------------
-WEBHOOK_URL = "https://discord.com/api/webhooks/1570179340895920138/wKW_p48lw-OwCom5MF3eftxCZ8r37i-av5VuSUYRmmuS5iPQCwEYQCGCWMKDqFIBQ0K7" 
+WEBHOOK_URL = "https://discord.com/api/webhooks/1570179340895920138/wKW_p48lw-OwCom5MF3eftxCZ8r37i-av5VuSUYRmmuS5iPQCwEYQCGCWMKDqFIBQ0K7"
 
 TICKERS = [
-    "A", "AAPL", "ABBV", "ABNB", "ABT", "ACGL", "ACN", "ADBE", "ADI", "ADM",
-    "ADP", "ADSK", "AEE", "AEP", "AES", "AFL", "AIG", "AIZ", "AJG", "AKAM",
-    "ALB", "ALGN", "ALL", "ALLE", "AMAT", "AMCR", "AMD", "AME", "AMGN", "AMP",
-    "AMT", "AMZN", "ANET", "AON", "AOS", "APA", "APD", "APH", "APO", "APP",
-    "APTV", "ARE", "ARES", "ATO", "AVB", "AVGO", "AVY", "AWK", "AXON", "AXP",
-    "AZO", "BA", "BAC", "BALL", "BAX", "BBY", "BDX", "BE", "BEN", "BF.B",
-    "BG", "BIIB", "BKNG", "BKR", "BLDR", "BLK", "BMY", "BNY", "BR", "BRK.B",
-    "BRO", "BSX", "BX", "BXP", "C", "CAG", "CAH", "CARR", "CASY", "CAT",
-    "CB", "CBOE", "CBRE", "CCI", "CCL", "CDNS", "CDW", "CEG", "CF", "CFG",
-    "CHD", "CHRW", "CHTR", "CI", "CIEN", "CINF", "CL", "CLX", "CMCSA", "CME",
-    "CMG", "CMI", "CMS", "CNC", "CNP", "COF", "COHR", "COIN", "COO", "COP",
-    "COR", "COST", "CPAY", "CPB", "CPRT", "CPT", "CRL", "CRM", "CRWD", "CSCO",
-    "CSGP", "CSX", "CTAS", "CTSH", "CVS", "CVNA", "CVX", "D", "DAL", "DASH",
-    "DD", "DDOG", "DE", "DECK", "DELL", "DG", "DGX", "DHI", "DHR", "DIS",
-    "DLR", "DLTR", "DOC", "DOV", "DOW", "DPZ", "DRI", "DTE", "DUK", "DVA",
-    "DVN", "DXCM", "EA", "EBAY", "ECL", "ED", "EFX", "EG", "EIX", "EL",
-    "ELV", "EME", "EMR", "EOG", "EPAM", "EQIX", "EQR", "EQT", "ERIE", "ES",
-    "ESS", "ETN", "ETR", "EVRG", "EW", "EXC", "EXE", "EXPD", "EXPE", "EXR",
-    "F", "FANG", "FAST", "FCX", "FDS", "FDX", "FE", "FERG", "FFIV", "FICO",
-    "FIS", "FISV", "FITB", "FLEX", "FIX", "FOX", "FOXA", "FRT", "FSLR", "FTNT",
-    "FTV", "GD", "GDDY", "GE", "GEHC", "GEN", "GEV", "GILD", "GIS", "GL",
-    "GLW", "GM", "GNRC", "GOOG", "GOOGL", "GPC", "GPN", "GRMN", "GS", "GWW",
-    "HAL", "HAS", "HBAN", "HCA", "HD", "HIG", "HII", "HLT", "HOLX", "HON",
-    "HOOD", "HPE", "HPQ", "HRL", "HSIC", "HST", "HSY", "HUBB", "HUM", "HWM",
-    "IBM", "ICE", "IDXX", "IEX", "IFF", "ILMN", "INCY", "INTC", "INTU", "INVH",
-    "IP", "IQV", "IR", "IRM", "ISRG", "IT", "ITW", "IVZ", "J", "JBHT",
-    "JBL", "JCI", "JKHY", "JNJ", "JPM", "KDP", "KEY", "KEYS", "KHC", "KIM",
-    "KKR", "KLAC", "KMB", "KMI", "KO", "KR", "L", "LDOS", "LEN", "LH",
-    "LHX", "LII", "LIN", "LITE", "LLY", "LMT", "LNT", "LOW", "LRCX", "LULU",
-    "LUV", "LVS", "LW", "LYB", "LYV", "MA", "MAA", "MAR", "MAS", "MCD",
-    "MCHP", "MCK", "MCO", "MDLZ", "MDT", "MET", "META", "MGM", "MHK", "MKC",
-    "MLM", "MMM", "MNST", "MO", "MOH", "MOS", "MPC", "MPWR", "MRK", "MRNA",
-    "MRVL", "MRSH", "MS", "MSCI", "MSFT", "MSI", "MTB", "MTCH", "MTD", "MU",
-    "NCLH", "NDAQ", "NDSN", "NEE", "NEM", "NFLX", "NI", "NKE", "NOC", "NOW",
-    "NRG", "NSC", "NTAP", "NTRS", "NUE", "NVDA", "NVR", "NWS", "NWSA", "NXPI",
-    "O", "ODFL", "OKE", "OMC", "ON", "ORCL", "ORLY", "OTIS", "OXY", "PANW",
-    "PAYC", "PAYX", "PCAR", "PCG", "PEG", "PEP", "PFE", "PFG", "PG", "PGR",
-    "PH", "PHM", "PKG", "PLD", "PLTR", "PM", "PNC", "PNR", "PNW", "PODD",
-    "POOL", "PPG", "PPL", "PRU", "PSA", "PSX", "PTC", "PWR", "PYPL", "QCOM",
-    "QRVO", "RCL", "REG", "REGN", "RF", "RJF", "RL", "RMD", "ROK", "ROL",
-    "ROP", "ROST", "RSG", "RTX", "RVTY", "SBAC", "SBUX", "SCHW", "SHW", "SJM",
-    "SLB", "SMCI", "SNA", "SNDK", "SNPS", "SO", "SOLV", "SPG", "SPGI", "SRE",
-    "STE", "STLD", "STT", "STX", "STZ", "SWK", "SWKS", "SYF", "SYK", "SYY",
-    "T", "TAP", "TDG", "TDY", "TECH", "TEL", "TER", "TFC", "TGT", "TJX",
-    "TKO", "TMO", "TMUS", "TPR", "TRGP", "TRMB", "TROW", "TRV", "TSCO", "TSLA",
-    "TSN", "TT", "TTWO", "TWLO", "TXN", "TXT", "TYL", "UAL", "UBER", "UDR",
-    "UHS", "ULTA", "UNH", "UNP", "UPS", "URI", "USB", "V", "VEEV", "VICI",
-    "VLO", "VLTO", "VMC", "VRSK", "VRSN", "VRT", "VRTX", "VST", "VTR", "VTRS",
-    "VZ", "WAB", "WAT", "WDAY", "WDC", "WEC", "WELL", "WFC", "WM", "WMB",
-    "WMT", "WRB", "WSM", "WST", "WTW", "WY", "WYNN", "XEL", "XOM", "XYL",
-    "XYZ", "YUM", "ZBH", "ZBRA", "ZTS",
+"A", "AA", "AAL", "AAOI", "AAON", "AAPL", "ABBV", "ABNB", "ABT", "ACGL",
+"ACI", "ACM", "ACN", "ADBE", "ADC", "ADI", "ADM", "ADP", "ADSK", "ADT",
+"AEE", "AEIS", "AEP", "AFG", "AFL", "AFRM", "AGCO", "AGNC", "AGO", "AHR",
+"AIG", "AIT", "AIZ", "AJG", "AKAM", "ALAB", "ALB", "ALGM", "ALGN", "ALK",
+"ALL", "ALLE", "ALLY", "ALM", "ALNY", "ALSN", "AM", "AMAT", "AMCR", "AMD",
+"AME", "AMG", "AMGN", "AMH", "AMKR", "AMP", "AMT", "AMTM", "AMZN", "AN",
+"ANET", "ANT", "AON", "AOS", "APA", "APD", "APG", "APH", "APLD", "APO",
+"APP", "APPF", "APTV", "AR", "ARE", "ARES", "ARMK", "ARW", "ARWR", "AS",
+"ASND", "ASTS", "ATI", "ATO", "ATR", "AU", "AUGO", "AUR", "AVAV", "AVGO",
+"AVT", "AVTR", "AVY", "AWI", "AWK", "AXON", "AXP", "AXS", "AXSM", "AXTA",
+"AYI", "AZO", "BA", "BAC", "BAH", "BALL", "BAM", "BAX", "BBIO", "BBWI",
+"BBY", "BC", "BDX", "BE", "BEN", "BEPC", "BF.A", "BF.B", "BFAM", "BG",
+"BHF", "BIIB", "BILL", "BIO", "BIRK", "BJ", "BKNG", "BKR", "BLDR", "BLK",
+"BLSH", "BMNR", "BMRN", "BMY", "BNY", "BOKF", "BR", "BRK.B", "BRKR", "BRO",
+"BROS", "BRX", "BSX", "BSY", "BURL", "BWA", "BWXT", "BX", "BXP", "BYD",
+"C", "CACC", "CACI", "CAG", "CAH", "CAI", "CAR", "CARR", "CART", "CASY",
+"CAT", "CAVA", "CB", "CBC", "CBOE", "CBRE", "CBSH", "CCC", "CCI", "CCK",
+"CCL", "CDE", "CDNS", "CDW", "CE", "CEG", "CELH", "CF", "CFG", "CFR",
+"CG", "CGNX", "CHD", "CHDN", "CHE", "CHH", "CHRD", "CHRW", "CHTR", "CHWY",
+"CHYM", "CI", "CIEN", "CINF", "CL", "CLF", "CLH", "CLX", "CMCSA", "CME",
+"CMG", "CMI", "CMS", "CNA", "CNC", "CNH", "CNM", "CNP", "COF", "COHR",
+"COIN", "COKE", "COLB", "COLD", "COLM", "COO", "COP", "COR", "CORT", "COST",
+"CPAY", "CPB", "CPNG", "CPRT", "CPT", "CR", "CRBG", "CRCL", "CRDO", "CRH",
+"CRL", "CROX", "CRS", "CRUS", "CRWD", "CRWV", "CSCO", "CSGP", "CSL", "CSX",
+"CTAS", "CTSH", "CTVA", "CUBE", "CUZ", "CVNA", "CVS", "CVX", "CW", "CWEN",
+"CZR", "D", "DAL", "DAR", "DASH", "DBX", "DCI", "DD", "DDOG", "DDS",
+"DE", "DECK", "DELL", "DG", "DHI", "DHR", "DINO", "DKNG", "DKS", "DLB",
+"DLR", "DLTR", "DOC", "DOCN", "DOCS", "DOCU", "DOV", "DOW", "DOX", "DPC",
+"DPZ", "DRI", "DRS", "DT", "DTE", "DTM", "DUK", "DUOL", "DVA", "DVN",
+"DXCM", "DY", "EBAY", "ECG", "ECHO", "ECL", "ED", "EEFT", "EFX", "EG",
+"EGP", "EHC", "EIX", "EL", "ELAN", "ELF", "ELS", "ELV", "EME", "EMN",
+"EMR", "ENPH", "ENSG", "ENTG", "EOG", "EPAM", "EPR", "EQH", "EQIX", "EQT",
+"ES", "ESAB", "ESI", "ESS", "ESTC", "ETN", "ETR", "ETSY", "EVR", "EVRG",
+"EW", "EWBC", "EXC", "EXE", "EXEL", "EXLS", "EXP", "EXPD", "EXPE", "EXR",
+"F", "FAF", "FANG", "FAST", "FBIN", "FCN", "FCNCA", "FCX", "FDS", "FDX",
+"FDXF", "FE", "FERG", "FFIV", "FHB", "FHN", "FICO", "FIG", "FIGR", "FIS",
+"FISV", "FITB", "FIVE", "FIX", "FLEX", "FLS", "FLUT", "FN", "FNB", "FND",
+"FNF", "FORM", "FOX", "FOXA", "FPS", "FR", "FRHC", "FRMI", "FRPT", "FRT",
+"FRVO", "FSLR", "FTAI", "FTNT", "FTV", "FWONA", "FWONK", "G", "GAP", "GD",
+"GDDY", "GE", "GEHC", "GEN", "GEV", "GFL", "GFS", "GGG", "GH", "GILD",
+"GIS", "GL", "GLPI", "GLW", "GLXY", "GM", "GME", "GMED", "GNRC", "GNTX",
+"GOOG", "GOOGL", "GPC", "GPK", "GPN", "GRMN", "GS", "GSAT", "GTES", "GTLB",
+"GWRE", "GXO", "H", "HAL", "HALO", "HAS", "HAYW", "HBAN", "HCA", "HD",
+"HEI", "HEI.A", "HHH", "HIG", "HII", "HL", "HLI", "HLNE", "HLT", "HON",
+"HONA", "HPE", "HPQ", "HR", "HRB", "HRL", "HST", "HSY", "HUBB", "HUBS",
+"HUM", "HWM", "HXL", "IBKR", "IBM", "ICE", "IDA", "IDXX", "IESC", "IEX",
+"IFF", "ILMN", "INCY", "INGM", "INGR", "INIO", "INSM", "INTC", "INTU", "INVH",
+"IONQ", "IONS", "IP", "IPGP", "IQV", "IR", "IRDM", "IREN", "IRM", "ISRG",
+"IT", "ITT", "ITW", "IVZ", "J", "JAN", "JAZZ", "JBHT", "JBL", "JBS",
+"JCI", "JEF", "JHX", "JKHY", "JLL", "JMKE", "JNJ", "JPM", "KBR", "KD",
+"KDP", "KEX", "KEY", "KEYS", "KHC", "KIM", "KKR", "KLAC", "KMB", "KMI",
+"KMX", "KNSL", "KNX", "KO", "KR", "KRC", "KRMN", "KTOS", "KVUE", "KVYO",
+"L", "LAD", "LAMR", "LAZ", "LBRDA", "LBRDK", "LBTYA", "LBTYK", "LDOS", "LEA",
+"LECO", "LEN", "LEN.B", "LFUS", "LH", "LHX", "LII", "LIN", "LINE", "LITE",
+"LKQ", "LLY", "LLYVA", "LLYVK", "LMT", "LNC", "LNG", "LNT", "LOAR", "LOPE",
+"LOW", "LPLA", "LPX", "LRCX", "LSCC", "LSTR", "LULU", "LVS", "LW", "LYB",
+"LYFT", "LYV", "M", "MA", "MAA", "MANH", "MAR", "MAS", "MAT", "MBGL",
+"MCD", "MCHP", "MCK", "MCO", "MDB", "MDGL", "MDLN", "MDLZ", "MDT", "MDU",
+"MEDP", "MET", "META", "MFP", "MGM", "MHK", "MIDD", "MKC", "MKL", "MKSI",
+"MKTX", "MLM", "MMM", "MNST", "MO", "MOD", "MOH", "MORN", "MOS", "MP",
+"MPC", "MPT", "MPWR", "MRK", "MRNA", "MRP", "MRSH", "MRVL", "MS", "MSA",
+"MSFT", "MSI", "MSM", "MSTR", "MTB", "MTCH", "MTD", "MTDR", "MTG", "MTSI",
+"MTZ", "MU", "NBIX", "NCLH", "NDAQ", "NDSN", "NEE", "NEM", "NET", "NEU",
+"NFG", "NFLX", "NI", "NKE", "NLY", "NOC", "NRG", "NSC", "NTRA", "NTRS",
+"NUE", "NVDA", "NVR", "NVST", "NWL", "NXPI", "NYT", "O", "OC", "ODFL",
+"OGE", "OGN", "OHI", "OKE", "OKTA", "OLED", "OLLI", "OLN", "OMC", "OMF",
+"ON", "ONB", "ONTO", "ORCL", "ORI", "ORLY", "OSK", "OTIS", "OVV", "OWL",
+"OXY", "OZK", "P", "PAG", "PANW", "PATH", "PAYC", "PAYX", "PB", "PBF",
+"PCAR", "PCG", "PCOR", "PCTY", "PEG", "PEGA", "PEN", "PENN", "PEP", "PFE",
+"PFG", "PFGC", "PG", "PGR", "PH", "PHM", "PII", "PINC", "PINS", "PKG",
+"PLAB", "PLD", "PLNT", "PLTR", "PM", "PNC", "PNFP", "PNR", "PNW", "PODD",
+"POOL", "POST", "PPC", "PPG", "PPL", "PR", "PRGO", "PRI", "PRU", "PSA",
+"PSN", "PSX", "PTC", "PTEN", "PWR", "PYPL", "QCOM", "QDEL", "QGEN", "QRVO",
+"QS", "QSR", "R", "RACE", "RARE", "RBA", "RBC", "RBLX", "RCL", "RDDT",
+"RDN", "REG", "REGN", "REXR", "RF", "RGA", "RGEN", "RH", "RHI", "RHP",
+"RIG", "RIVN", "RJF", "RK", "RL", "RLI", "RMD", "RNG", "RNR", "ROIV",
+"ROK", "ROKU", "ROL", "ROP", "ROST", "RPM", "RRC", "RRX", "RS", "RSG",
+"RTX", "RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC", "SAM", "SARO", "SBAC",
+"SBUX", "SCCO", "SCHL", "SCHW", "SCI", "SEB", "SEE", "SEIC", "SF", "SFM",
+"SGI", "SHC", "SHEL", "SHW", "SIRI", "SITE", "SJM", "SKX", "SLB", "SLG",
+"SLGN", "SLM", "SM", "SMCI", "SMG", "SNA", "SNDR", "SNOW", "SNPS", "SNV",
+"SNX", "SO", "SOFI", "SON", "SPCX", "SPG", "SPGI", "SPOT", "SPR", "SPSC",
+"SR", "SRC", "SRPT", "SSB", "SSD", "SSNC", "ST", "STAG", "STE", "STLA",
+"STLD", "STM", "STT", "STWD", "STX", "STZ", "SUI", "SUN", "SW", "SWK",
+"SWKS", "SYF", "SYK", "SYY", "T", "TAP", "TDC", "TDG", "TDY", "TEAM",
+"TECH", "TEL", "TEM", "TER", "TFC", "TFX", "TGT", "THC", "THG", "THO",
+"TIGO", "TKO", "TKR", "TLN", "TMHC", "TMO", "TMUS", "TNL", "TOST", "TPG",
+"TPL", "TPR", "TPX", "TREX", "TRGP", "TRMB", "TRN", "TRNO", "TROW", "TRU",
+"TRV", "TSCO", "TSLA", "TSN", "TT", "TTD", "TTEK", "TTWO", "TW", "TWLO",
+"TXN", "TXRH", "TXT", "TYL", "U", "UAL", "UBER", "UDR", "UE", "UHAL",
+"UHAL.B", "UHS", "UI", "UL", "ULTA", "UNH", "UNM", "UNP", "UPS", "URI",
+"USB", "USFD", "UTHR", "V", "VAC", "VAL", "VEEV", "VFC", "VICI", "VIK",
+"VIRT", "VLO", "VMC", "VMI", "VNO", "VNOM", "VNT", "VOYA", "VRSK", "VRSN",
+"VRT", "VRTX", "VSCO", "VST", "VTR", "VTRS", "VVV", "VZ", "W", "WAB",
+"WAL", "WAT", "WBA", "WBD", "WBS", "WCC", "WCN", "WDAY", "WDC", "WEC",
+"WELL", "WEN", "WERN", "WEX", "WFC", "WFG", "WFRD", "WH", "WHR", "WING",
+"WK", "WLK", "WM", "WMB", "WMS", "WMT", "WOLF", "WOOF", "WPC", "WRB",
+"WSC", "WSM", "WSO", "WST", "WTFC", "WTM", "WTRG", "WTS", "WTW", "WU",
+"WWD", "WY", "WYNN", "XEL", "XOM", "XPO", "XRAY", "XYL", "XYZ", "YETI",
+"YUM", "Z", "ZBH", "ZBRA", "ZG", "ZION", "ZM", "ZS", "ZTS", "ZWS"
 ]
 
-MIN_PRICE, MAX_PRICE = 2, 1000
-VOL_MULT = 1.2      # volume >= 1.2 x average of the previous 20 days
-WICK_RATIO = 0.6    # wick >= 60% of the candle range -> Hammer / Shooting Star
+MIN_PRICE, MAX_PRICE = 5, 2000
+VOL_MULT = 1.2        # volume >= 1.2x 20-day average
+WICK_RATIO = 0.6      # wick >= 60% of candle range
+CLOSE_STRENGTH = 0.65 # Bull close in top 35% of range; Bear close in bottom 35%
+SMA_PERIOD = 50       # Trend filter: 50-day moving average
+
 try:
     TZ = ZoneInfo("Asia/Jerusalem")
-except Exception:  # Windows without tzdata -> use the PC clock
+except Exception:
     TZ = None
 
 BULL = ["2D In-Conflict", "Hammer"]
 BEAR = ["2U In-Conflict", "Shooting Star"]
-OUTSIDE = ["Outside Green", "Outside Red"]
+OUTSIDE = ["3 Green", "3 Red"]
 
 
 # ---- Strat logic ------------------------------------------------------------
 def strat_type(cur, prev):
-    """'1' inside, '2U' / '2D' directional, '3' outside."""
     if cur.High > prev.High and cur.Low < prev.Low:
         return "3"
     if cur.High <= prev.High and cur.Low >= prev.Low:
@@ -97,7 +148,6 @@ def strat_type(cur, prev):
 
 
 def color(c):
-    """+1 green candle, -1 red candle, 0 doji."""
     return 1 if c.Close > c.Open else -1 if c.Close < c.Open else 0
 
 
@@ -114,8 +164,14 @@ def wick_pattern(c):
     return None
 
 
+def close_position(c):
+    """Returns 0.0 (closed at Low) to 1.0 (closed at High)."""
+    rng = c.High - c.Low
+    return (c.Close - c.Low) / rng if rng > 0 else 0.5
+
+
 def ftfc(df):
-    """+1 if the current Day, Week and Month candles are all green, -1 if all red, else 0."""
+    """+1 if Day, Week and Month are all green, -1 if all red, else 0."""
     agg = {"Open": "first", "Close": "last"}
     d = df.iloc[-1]
     w = df.resample("W-FRI").agg(agg).iloc[-1]
@@ -126,8 +182,6 @@ def ftfc(df):
 
 # ---- scan -------------------------------------------------------------------
 def download(tickers, chunk=100):
-    """Downloads in chunks so Yahoo doesn't throttle a 500-ticker request.
-    Yahoo writes class shares with a dash (BRK-B), TradingView with a dot (BRK.B)."""
     frames = []
     for i in range(0, len(tickers), chunk):
         part = [t.replace(".", "-") for t in tickers[i:i + chunk]]
@@ -139,6 +193,7 @@ def download(tickers, chunk=100):
 def scan(tickers):
     data = download(tickers)
     res = {k: [] for k in BULL + BEAR + OUTSIDE}
+    levels = {}  # stores (High, Low) for trigger/stop calculation
     scanned = ftfc_up = ftfc_down = 0
 
     for t in tickers:
@@ -146,32 +201,51 @@ def scan(tickers):
             df = data[t.replace(".", "-")].dropna()
         except KeyError:
             continue
-        if len(df) < 25:
+        if len(df) < SMA_PERIOD + 5:
             continue
         scanned += 1
 
         cur, prev = df.iloc[-1], df.iloc[-2]
         avg_vol = df.Volume.iloc[-21:-1].mean()
+        sma50 = df.Close.ewm(span=SMA_PERIOD, adjust=False).mean().iloc[-1]
+
         if not (MIN_PRICE <= cur.Close <= MAX_PRICE) or cur.Volume < VOL_MULT * avg_vol:
             continue
-
-        kind, col, wp = strat_type(cur, prev), color(cur), wick_pattern(cur)
-        if kind == "2D" and col > 0:
-            res["2D In-Conflict"].append(t)      # 2D bar that closed green
-        if kind == "2U" and col < 0:
-            res["2U In-Conflict"].append(t)      # 2U bar that closed red
-        if kind == "3" and col > 0:
-            res["Outside Green"].append(t)
-        if kind == "3" and col < 0:
-            res["Outside Red"].append(t)
-        if wp:
-            res[wp].append(t)
 
         f = ftfc(df)
         ftfc_up += f > 0
         ftfc_down += f < 0
 
-    return res, scanned, ftfc_up + ftfc_down
+        kind, col, wp = strat_type(cur, prev), color(cur), wick_pattern(cur)
+        c_pos = close_position(cur)
+
+        # ---- BULL FILTERS: FTFC Green + Above SMA50 + Strong Upper Close ----
+        is_bull_trend = (f == 1) and (cur.Close > sma50) and (c_pos >= CLOSE_STRENGTH)
+        if is_bull_trend:
+            if kind == "2D" and col > 0:
+                res["2D In-Conflict"].append(t)
+                levels[t] = (cur.High, cur.Low)
+            if wp == "Hammer" and col >= 0:
+                res["Hammer"].append(t)
+                levels[t] = (cur.High, cur.Low)
+            if kind == "3" and col > 0:
+                res["Outside Green"].append(t)
+                levels[t] = (cur.High, cur.Low)
+
+        # ---- BEAR FILTERS: FTFC Red + Below SMA50 + Strong Lower Close ------
+        is_bear_trend = (f == -1) and (cur.Close < sma50) and (c_pos <= (1 - CLOSE_STRENGTH))
+        if is_bear_trend:
+            if kind == "2U" and col < 0:
+                res["2U In-Conflict"].append(t)
+                levels[t] = (cur.High, cur.Low)
+            if wp == "Shooting Star" and col <= 0:
+                res["Shooting Star"].append(t)
+                levels[t] = (cur.High, cur.Low)
+            if kind == "3" and col < 0:
+                res["Outside Red"].append(t)
+                levels[t] = (cur.High, cur.Low)
+
+    return res, levels, scanned, ftfc_up + ftfc_down
 
 
 # ---- Discord ----------------------------------------------------------------
@@ -180,52 +254,72 @@ def post(payload):
     if os.environ.get("DRY_RUN"):
         print(json.dumps(payload, ensure_ascii=True, indent=1))
         return
-    url = WEBHOOK_URL
     while True:
-        r = requests.post(url, json=payload, timeout=15)
-        if r.status_code == 429:  # rate limited
+        r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+        if r.status_code == 429:
             time.sleep(r.json().get("retry_after", 1))
             continue
         r.raise_for_status()
         return
 
 
-def block(emoji, title, names, res, per_msg=250):
-    """Returns a list of messages (split so each stays under Discord's 2000-char limit)."""
+def block(emoji, title, names, res, levels, is_bull=True, per_msg=250):
     uniq = sorted({t for n in names for t in res[n]})
-    parts = " · ".join(f"{n} (All) {len(res[n])}" for n in names if res[n])
+    if not uniq:
+        return []
+    parts = " · ".join(f"{n} {len(res[n])}" for n in names if res[n])
     msgs = []
     for i in range(0, len(uniq), per_msg):
-        head = f"{emoji} **{title} ({len(uniq)})** · {parts}\n" if i == 0 else ""
-        # comma-separated, no spaces: pastes straight into a TradingView watchlist
-        msgs.append(f"{head}```{','.join(uniq[i:i + per_msg])}```")
+        head = f"{emoji} **{title} ({len(uniq)})** · {parts}
+" if i == 0 else ""
+        # TradingView watchlist copy-paste block
+        tv_list = f"```{','.join(uniq[i:i + per_msg])}```"
+        # Entry Trigger & Stop levels breakdown
+        lines = []
+        for t in uniq[i:i + per_msg][:25]:  # limit detailed lines to avoid Discord char cap
+            hi, lo = levels[t]
+            if is_bull:
+                lines.append(f"• **{t}**: Trigger > `{hi:.2f}` | Stop < `{lo:.2f}`")
+            else:
+                lines.append(f"• **{t}**: Trigger < `{lo:.2f}` | Stop > `{hi:.2f}`")
+        details = "
+".join(lines)
+        msgs.append(f"{head}{tv_list}
+{details}")
     return msgs
 
 
 def main():
-    res, scanned, aligned = scan(TICKERS)
+    res, levels, scanned, aligned = scan(TICKERS)
     bull = {t for n in BULL for t in res[n]}
     bear = {t for n in BEAR for t in res[n]}
     out = {t for n in OUTSIDE for t in res[n]}
     now = dt.datetime.now(TZ)
 
     embed = {
-        "title": "📊 Daily Combo Scanner",
+        "title": "📊 Daily Combo Scanner (Filtered)",
         "description": (
-            f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}\n\n"
-            f"📊 **Scan Summary:**\n"
-            f"Scanned: {scanned} | Unique signals: {len(bull | bear | out)}\n"
-            f"🟢 BULL: {len(bull)} 🔴 BEAR: {len(bear)}\n\n"
-            f"FTFC D/W/M aligned: {aligned}"
+            f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}
+
+"
+            f"📊 **Scan Summary:**
+"
+            f"Scanned: {scanned} | High-Prob Signals: {len(bull | bear | out)}
+"
+            f"🟢 BULL: {len(bull)} 🔴 BEAR: {len(bear)}
+
+"
+            f"Filters: FTFC Aligned + SMA50 + Top/Bottom 35% Close"
         ),
         "color": 0x4A7BD0,
-        "footer": {"text": "Strat Ninja • Daily Combo"},
+        "footer": {"text": "Strat Ninja • Pro Filter"},
     }
     post({"embeds": [embed]})
 
-    for text in (block("🟢", "BULL Daily", BULL, res)
-                 + block("🔴", "BEAR Daily", BEAR, res)
-                 + block("⚡", "Outside", OUTSIDE, res)):
+    for text in (block("🟢", "BULL Daily", BULL, res, levels, is_bull=True)
+                 + block("🔴", "BEAR Daily", BEAR, res, levels, is_bull=False)
+                 + block("⚡", "3 Green", ["3 Green"], res, levels, is_bull=True)
+                 + block("⚡", "3 Red", ["3 Red"], res, levels, is_bull=False)):
         post({"content": text})
 
 
