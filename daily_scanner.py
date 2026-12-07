@@ -282,8 +282,7 @@ def block(emoji, title, names, res, levels, is_bull=True, per_msg=250):
                 lines.append(f"• **{t}**: Trigger > `{hi:.2f}` | Stop < `{lo:.2f}`")
             else:
                 lines.append(f"• **{t}**: Trigger < `{lo:.2f}` | Stop > `{hi:.2f}`")
-        details = "
-".join(lines)
+        details = "".join(lines)
         msgs.append(f"{head}{tv_list}
 {details}")
     return msgs
@@ -299,16 +298,10 @@ def main():
     embed = {
         "title": "📊 Daily Combo Scanner (Filtered)",
         "description": (
-            f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}
-
-"
-            f"📊 **Scan Summary:**
-"
-            f"Scanned: {scanned} | High-Prob Signals: {len(bull | bear | out)}
-"
-            f"🟢 BULL: {len(bull)} 🔴 BEAR: {len(bear)}
-
-"
+            f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}"
+            f"📊 **Scan Summary:**"
+            f"Scanned: {scanned} | High-Prob Signals: {len(bull | bear | out)}"
+            f"🟢 BULL: {len(bull)} 🔴 BEAR: {len(bear)}"
             f"Filters: FTFC Aligned + SMA50 + Top/Bottom 35% Close"
         ),
         "color": 0x4A7BD0,
