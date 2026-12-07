@@ -305,8 +305,7 @@ def main():
 
     # TradingView copy-paste watchlist block
     tickers_str = ",".join(c["t"] for c in cands)
-    post({"content": f"📋 **TradingView Watchlist ({len(cands)}):**
-```{tickers_str}```"})
+    post({"content": f"📋 **TradingView Watchlist ({len(cands)}):**```{tickers_str}```"})
 
 
 if __name__ == "__main__":
