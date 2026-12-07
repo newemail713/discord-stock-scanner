@@ -273,11 +273,8 @@ def main():
         embed = {
             "title": "🔄 Strat Daily Reversal (Filtered)",
             "description": (
-                f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}
-"
-                f"Scanned: {scanned} | Matches: **0**
-
-"
+                f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}"
+                f"Scanned: {scanned} | Matches: **0**"
                 f"No stocks met all pro filters today (2D→3, 50 EMA, FTFC, Vol 1.2x, Top 35% Close)."
             ),
             "color": 0x808080,
@@ -297,13 +294,9 @@ def main():
     embed = {
         "title": f"🔄 Strat Daily Reversal Pro ({len(cands)})",
         "description": (
-            f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M} | Scanned: {scanned}
-"
-            f"Filters: `2D→3` · `>50 EMA` · `FTFC Green` · `Vol ≥1.2x` · `Top 35% Close`
-
-"
-            + "
-".join(rows)
+            f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M} | Scanned: {scanned}"
+            f"Filters: `2D→3` · `>50 EMA` · `FTFC Green` · `Vol ≥1.2x` · `Top 35% Close`"
+            + "".join(rows)
         ),
         "color": 0x2ECC71,
         "footer": {"text": "✅ Candle Closed | ⏳ Intraday Open • Strat Ninja"},
