@@ -40,6 +40,7 @@ jobs:
           python highs_lows.py
           python sniper_sma.py
           python sma20_mfi.py
+          python fibonacci_scanner.py
 
       - name: Save updated market data
         run: |
