@@ -229,7 +229,7 @@ def scan(tickers):
                 res["Hammer"].append(t)
                 levels[t] = (cur.High, cur.Low)
             if kind == "3" and col > 0:
-                res["Outside Green"].append(t)
+                res["3 Green"].append(t)
                 levels[t] = (cur.High, cur.Low)
 
         # ---- BEAR FILTERS: FTFC Red + Below SMA50 + Strong Lower Close ------
@@ -242,7 +242,7 @@ def scan(tickers):
                 res["Shooting Star"].append(t)
                 levels[t] = (cur.High, cur.Low)
             if kind == "3" and col < 0:
-                res["Outside Red"].append(t)
+                res["3 Red"].append(t)
                 levels[t] = (cur.High, cur.Low)
 
     return res, levels, scanned, ftfc_up + ftfc_down
