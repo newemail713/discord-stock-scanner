@@ -32,7 +32,6 @@ jobs:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
-          python scanner.py
           python swing_levels.py
           python bollinger_sniper.py
           python daily_reversal.py
@@ -42,6 +41,7 @@ jobs:
           python sma20_mfi.py
           python fibonacci_scanner.py
           python unusual_volume.py
+          python scanner.py
 
       - name: Save updated market data
         run: |
