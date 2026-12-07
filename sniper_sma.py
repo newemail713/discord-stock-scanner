@@ -341,16 +341,11 @@ def main():
     total = sum(len(v) for v in found.values())
     now = dt.datetime.now(TZ)
 
-    desc = (f"📅 {now:%d-%m-%Y %H:%M}
-
-"
-            f"**{scanned}** מניות נסרקו · **{total}** צמודות לכיווץ (Spread ≤ {MAX_SPREAD_PCT:.1f}% | Dist ≤ {MAX_DIST_PCT:.1f}%)
-"
+    desc = (f"📅 {now:%d-%m-%Y %H:%M}"
+            f"**{scanned}** מניות נסרקו · **{total}** צמודות לכיווץ (Spread ≤ {MAX_SPREAD_PCT:.1f}% | Dist ≤ {MAX_DIST_PCT:.1f}%)"
             f"כל 4 הממוצעים (50/100/150/200) דחוסים — ללא סינון מחיר.")
     if not total:
-        desc += "
-
-אין כרגע מניות בכיווץ בטווח המרחק המוגדר."
+        desc += "אין כרגע מניות בכיווץ בטווח המרחק המוגדר."
     post({"embeds": [{
         "title": "🗜️ SniperSMA — 50 / 100 / 150 / 200 (Pro)",
         "description": desc,
@@ -365,8 +360,7 @@ def main():
         if not ts:
             continue
         for i, part in enumerate(chunks(ts)):
-            head = f"{emoji} **{kind}** — {len(ts)} · {note}
-" if i == 0 else ""
+            head = f"{emoji} **{kind}** — {len(ts)} · {note}" if i == 0 else ""
             tv_block = f"```{','.join(part)}```"
             details = []
             for t in part[:20]:
@@ -380,17 +374,13 @@ def main():
                     details.append(
                         f"• **{t}** {slope} | Spread `{m['spread']:.2f}%` | Dist `{m['dist']:.2f}%` | Vol `{m['vol']:.1f}x` | Trig < `{m['stop']:.2f}` | Stop > `{m['hi']:.2f}`"
                     )
-            post({"content": f"{head}{tv_block}
-" + "
-".join(details)})
+            post({"content": f"{head}{tv_block}" + "".join(details)})
 
     lines = sector_analysis(found, uptrend, load_sectors(TICKERS))
     if lines:
         post({"embeds": [{
             "title": "🤖 ניתוח סקטוריאלי",
-            "description": "
-
-".join(lines)[:4000],
+            "description": "".join(lines)[:4000],
             "color": 0xF1C40F,
             "footer": {"text": "Strat Ninja • SMA Compression"},
         }]})
