@@ -270,8 +270,7 @@ def block(emoji, title, names, res, levels, is_bull=True, per_msg=250):
     parts = " · ".join(f"{n} {len(res[n])}" for n in names if res[n])
     msgs = []
     for i in range(0, len(uniq), per_msg):
-        head = f"{emoji} **{title} ({len(uniq)})** · {parts}
-" if i == 0 else ""
+        head = f"{emoji} **{title} ({len(uniq)})** · {parts}" if i == 0 else ""
         # TradingView watchlist copy-paste block
         tv_list = f"```{','.join(uniq[i:i + per_msg])}```"
         # Entry Trigger & Stop levels breakdown
@@ -283,8 +282,7 @@ def block(emoji, title, names, res, levels, is_bull=True, per_msg=250):
             else:
                 lines.append(f"• **{t}**: Trigger < `{lo:.2f}` | Stop > `{hi:.2f}`")
         details = "".join(lines)
-        msgs.append(f"{head}{tv_list}
-{details}")
+        msgs.append(f"{head}{tv_list}{details}")
     return msgs
 
 
