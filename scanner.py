@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+"""Massive Pro Breakout Scanner -> Discord webhook (Clean Trendlines & VCP Boxes)."""
 import os
 import time
 import json
@@ -16,8 +18,11 @@ WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL")
 
 DATA_FILE = "market_data.parquet"
 MCAP_CACHE_FILE = "market_caps.json"
-MIN_MARKET_CAP = 2_000_000_000  # 2 מיליארד דולר
-MIN_ATR_PCT = 1.0               # ATR יומי גדול מ-1%
+MIN_MARKET_CAP = 2_000_000_000  # $2B minimum
+MIN_ATR_PCT = 1.0               # Minimum daily volatility 1.0%
+MAX_GAP_PCT = 3.0               # Block chasing huge overnight gaps > 3%
+MIN_REL_VOL = 1.5               # Institutional breakout volume >= 1.5x
+MAX_ALERTS_PER_DAY = 8          # Send only top-ranked setups
 
 
 def get_last_trading_day():
@@ -45,7 +50,6 @@ def save_market_caps(mcaps):
 
 
 def get_market_cap(ticker, mcaps_cache):
-    """בודק שווי שוק ושומר במטמון כדי שהסריקה תרוץ תוך שניות"""
     if ticker in mcaps_cache:
         return mcaps_cache[ticker]
     try:
@@ -61,8 +65,20 @@ def get_market_cap(ticker, mcaps_cache):
     return 0.0
 
 
+def get_spy_20d_return():
+    try:
+        spy = yf.download("SPY", period="2mo", interval="1d", progress=False)
+        if isinstance(spy.columns, pd.MultiIndex):
+            spy = spy.xs("SPY", axis=1, level=1)
+        close = spy["Close"].dropna()
+        if len(close) >= 21:
+            return float((close.iloc[-1] / close.iloc[-21] - 1) * 100)
+    except Exception:
+        pass
+    return 0.0
+
+
 def get_active_us_tickers():
-    """מושך את כל המניות הפעילות והסחירות בארה"ב בקריאה אחת מול Massive"""
     for days_back in range(0, 6):
         check_date = (datetime.utcnow() - timedelta(days=days_back)).strftime("%Y-%m-%d")
         url = f"https://api.polygon.io/v2/aggs/grouped/locale/us/market/stocks/{check_date}?adjusted=true&apiKey={API_KEY}"
@@ -71,15 +87,15 @@ def get_active_us_tickers():
             tickers = []
             for bar in res["results"]:
                 t = bar.get("T", "")
-                if t.isalpha() and len(t) <= 5 and bar.get("c", 0) >= 5.0 and bar.get("v", 0) >= 400000:
+                if t.isalpha() and len(t) <= 5 and bar.get("c", 0) >= 5.0 and bar.get("v", 0) >= 500000:
                     tickers.append(t)
             return sorted(list(set(tickers)))
-    return ["AAPL", "MSFT", "NVDA", "TSLA", "AMD", "META", "AMZN", "GOOGL", "KLAR", "PLTR", "COIN"]
+    return ["AAPL", "MSFT", "NVDA", "TSLA", "AMD", "META", "AMZN", "GOOGL", "PLTR", "COIN"]
 
 
 def bootstrap_history_fast():
     tickers = get_active_us_tickers()
-    print(f"מאתחל היסטוריה עבור {len(tickers)} מניות סחירות בארה\"ב...")
+    print(f"Bootstrapping history for {len(tickers)} liquid US stocks...")
     all_rows = []
     chunk_size = 250
     for i in range(0, len(tickers), chunk_size):
@@ -119,7 +135,7 @@ def update_daily_grouped(df):
     new_rows = []
     for bar in res["results"]:
         t = bar.get("T", "")
-        if t in existing_tickers or (t.isalpha() and len(t) <= 5 and bar.get("c", 0) >= 5.0 and bar.get("v", 0) >= 400000):
+        if t in existing_tickers or (t.isalpha() and len(t) <= 5 and bar.get("c", 0) >= 5.0 and bar.get("v", 0) >= 500000):
             new_rows.append({
                 "Ticker": t,
                 "Date": target_date,
@@ -140,6 +156,7 @@ def update_daily_grouped(df):
 
 def calculate_indicators(sub_df):
     sub_df = sub_df.sort_values("Date").copy()
+    sub_df["EMA50"] = sub_df["Close"].ewm(span=50, adjust=False).mean()
     sub_df["SMA200"] = sub_df["Close"].rolling(200).mean()
     sub_df["Vol_SMA20"] = sub_df["Volume"].rolling(20).mean()
     sub_df["Rel_Vol"] = sub_df["Volume"] / sub_df["Vol_SMA20"]
@@ -148,11 +165,12 @@ def calculate_indicators(sub_df):
     high_close = np.abs(sub_df["High"] - sub_df["Close"].shift())
     low_close = np.abs(sub_df["Low"] - sub_df["Close"].shift())
     tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
-    sub_df["ATR_Pct"] = (tr.rolling(14).mean() / sub_df["Close"]) * 100
+    sub_df["ATR"] = tr.rolling(14).mean()
+    sub_df["ATR_Pct"] = (sub_df["ATR"] / sub_df["Close"]) * 100
     return sub_df
 
 
-def generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop, target, trend_coords=None, next_res=None, is_box=False):
+def generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop, target, trend_coords=None, box_span=None):
     plot_df = plot_df.reset_index(drop=True).copy()
     n = len(plot_df)
     curr = plot_df.iloc[-1]
@@ -168,7 +186,7 @@ def generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop
     ax.grid(True, color="#1c222e", linestyle="-", linewidth=0.7)
     ax.set_axisbelow(True)
 
-    fig.text(0.04, 0.935, "MASSIVE SCANNER", color="#7e8899", fontsize=9, fontweight="bold")
+    fig.text(0.04, 0.935, "MASSIVE PRO SCANNER  •  EMA50 (Blue)  |  SMA200 (Orange)", color="#7e8899", fontsize=9, fontweight="bold")
     fig.text(0.04, 0.892, ticker, color="#ffffff", fontsize=22, fontweight="bold")
     fig.text(0.04 + len(ticker) * 0.022, 0.895, "Daily", color="#6d78c9", fontsize=12, fontweight="bold")
 
@@ -190,6 +208,22 @@ def generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop
         bbox=dict(boxstyle="round,pad=0.45", facecolor="#171c26", edgecolor="#2a3242", linewidth=1)
     )
 
+    # Shaded Darvas/VCP Consolidation Box
+    if box_span is not None:
+        bx_start, bx_end = box_span
+        box_rect = Rectangle(
+            (bx_start - 0.4, support), (bx_end - bx_start + 0.8), (resistance - support),
+            facecolor="#2962ff", edgecolor="#2962ff", alpha=0.10, linewidth=1.0, zorder=1
+        )
+        ax.add_patch(box_rect)
+
+    # Plot EMA50 and SMA200
+    if "EMA50" in plot_df.columns and plot_df["EMA50"].notna().any():
+        ax.plot(range(n), plot_df["EMA50"], color="#29b6f6", linewidth=1.2, alpha=0.85, zorder=2)
+    if "SMA200" in plot_df.columns and plot_df["SMA200"].notna().any():
+        ax.plot(range(n), plot_df["SMA200"], color="#ffa726", linewidth=1.3, alpha=0.85, zorder=2)
+
+    # Candlesticks
     for i, row in plot_df.iterrows():
         c = "#26a69a" if row["Close"] >= row["Open"] else "#ef5350"
         ax.plot([i, i], [row["Low"], row["High"]], color=c, linewidth=1.0, zorder=3)
@@ -198,28 +232,25 @@ def generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop
         rect = Rectangle((i - 0.32, body_bottom), 0.64, body_height, facecolor=c, edgecolor=c, zorder=4)
         ax.add_patch(rect)
 
+    # Volume bars
     ax_vol = ax.twinx()
     ax_vol.set_ylim(0, plot_df["Volume"].max() * 4.5)
     ax_vol.axis("off")
     vol_colors = ["#1b4d47" if r["Close"] >= r["Open"] else "#522226" for _, r in plot_df.iterrows()]
     ax_vol.bar(range(n), plot_df["Volume"], color=vol_colors, width=0.6, alpha=0.55, zorder=1)
 
-    levels = []
-    if is_box:
-        if next_res is not None and next_res > curr["Close"]:
-            levels.append(("R", next_res, "#ef5350", "#2e161b"))
-        levels.append(("S", resistance, "#26a69a", "#122b28"))
-        levels.append(("S", support, "#26a69a", "#122b28"))
-    else:
-        levels.append(("R", resistance, "#ef5350", "#2e161b"))
-        levels.append(("S", support, "#26a69a", "#122b28"))
-        levels.append(("S", stop, "#26a69a", "#122b28"))
+    # Key Levels: Target, Breakout Resistance, Stop
+    levels = [
+        ("TGT", target, "#ab47bc", "#26142b"),
+        ("BRK", resistance, "#26a69a", "#122b28"),
+        ("STP", stop, "#ef5350", "#2e161b"),
+    ]
 
     used_y = []
-    y_span = plot_df["High"].max() - plot_df["Low"].min()
+    y_span = max(plot_df["High"].max(), target) - min(plot_df["Low"].min(), stop)
 
     for label, lvl, col, bg_col in levels:
-        ax.axhline(lvl, color=col, linestyle="--", linewidth=0.9, alpha=0.75, zorder=2)
+        ax.axhline(lvl, color=col, linestyle="--", linewidth=0.95, alpha=0.8, zorder=2)
         display_y = lvl
         for uy in used_y:
             if abs(display_y - uy) < y_span * 0.045:
@@ -233,15 +264,13 @@ def generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop
 
     if trend_coords:
         (x1, y1), (x2, y2) = trend_coords
-        ax.plot([x1, x2], [y1, y2], color="#ef5350", linestyle="--", linewidth=1.3, zorder=5)
+        ax.plot([x1, x2], [y1, y2], color="#ffd54f", linestyle="-", linewidth=1.6, zorder=5)
 
     ax.yaxis.tick_right()
     ax.tick_params(axis="y", colors="#6e7787", labelsize=9, length=0)
     ax.set_xlim(-1, n + 2)
 
-    all_y_vals = [plot_df["Low"].min(), plot_df["High"].max(), stop, resistance]
-    if next_res is not None:
-        all_y_vals.append(next_res)
+    all_y_vals = [plot_df["Low"].min(), plot_df["High"].max(), stop, resistance, target]
     y_min = min(all_y_vals) * 0.96
     y_max = max(all_y_vals) * 1.03
     ax.set_ylim(y_min, y_max)
@@ -254,7 +283,7 @@ def generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop
 
     fig.text(
         0.5, 0.03,
-        f"MASSIVE SCANNER  •  POWERED BY POLYGON.IO  •  {curr['Date']} IL",
+        f"MASSIVE PRO SCANNER  •  CLEAN BREAKOUTS ONLY  •  {curr['Date']} IL",
         color="#555e6e", fontsize=8.5, ha="center", fontweight="bold"
     )
 
@@ -268,149 +297,239 @@ def format_mcap(mcap):
     return f"${mcap / 1e9:.1f}B"
 
 
-def check_patterns_and_alert(ticker, sub_df, mcaps_cache):
-    if len(sub_df) < 85:
-        return
+def find_best_setup(ticker, sub_df, mcaps_cache, spy_20d_ret):
+    """Returns a scored setup dict if the stock passes strict institutional long breakout rules."""
+    if len(sub_df) < 205:
+        return None
 
     curr = sub_df.iloc[-1]
     prev = sub_df.iloc[-2]
 
-    if curr["Rel_Vol"] < 1.15 or pd.isna(curr["ATR_Pct"]) or curr["ATR_Pct"] <= MIN_ATR_PCT:
-        return
+    # 1. Strict Uptrend Filter: Must be above BOTH EMA50 and SMA200, and EMA50 > SMA200
+    if pd.isna(curr["SMA200"]) or pd.isna(curr["EMA50"]):
+        return None
+    if not (curr["Close"] > curr["EMA50"] and curr["Close"] > curr["SMA200"] and curr["EMA50"] > curr["SMA200"]):
+        return None
+
+    # 2. Institutional Volume & Candle Strength Filter
+    if curr["Rel_Vol"] < MIN_REL_VOL or pd.isna(curr["ATR_Pct"]) or curr["ATR_Pct"] < MIN_ATR_PCT:
+        return None
+    if curr["Close"] <= curr["Open"]:
+        return None
+    candle_rng = curr["High"] - curr["Low"]
+    if candle_rng <= 0 or ((curr["Close"] - curr["Low"]) / candle_rng) < 0.60:
+        return None
+
+    # 3. Anti-Gap / Anti-Chase Filter
+    gap_pct = ((curr["Open"] - prev["Close"]) / prev["Close"]) * 100
+    if gap_pct > MAX_GAP_PCT:
+        return None
+
+    # 4. Relative Strength vs SPY (20-day outperformance)
+    stock_20d_ret = ((curr["Close"] / sub_df["Close"].iloc[-21]) - 1) * 100
+    rs_vs_spy = stock_20d_ret - spy_20d_ret
+    if rs_vs_spy < 0:
+        return None
 
     mcap = get_market_cap(ticker, mcaps_cache)
     if mcap < MIN_MARKET_CAP:
-        return
+        return None
 
-    # 1. פריצת קו מגמה יורד (עד 85 נרות אחורה)
-    recent = sub_df.tail(85).reset_index(drop=True)
-    search_window = recent.iloc[:-10]
-    peak_idx = search_window["High"].idxmax()
-    peak_price = recent.loc[peak_idx, "High"]
-
-    mid_df = recent.iloc[peak_idx + 4:-2]
-    if len(mid_df) >= 3:
-        best_slope = -999
-        for idx, row in mid_df.iterrows():
-            s = (row["High"] - peak_price) / (idx - peak_idx)
-            if s < 0 and s > best_slope:
-                best_slope = s
-
-        if best_slope > -999:
-            curr_idx = len(recent) - 1
-            trend_resistance = peak_price + best_slope * (curr_idx - peak_idx)
-            prev_resistance = peak_price + best_slope * (curr_idx - 1 - peak_idx)
-
-            if prev["Close"] <= prev_resistance and curr["Close"] > trend_resistance:
-                drop_pct = ((curr["Close"] - peak_price) / peak_price) * 100
-                bars_count = curr_idx - peak_idx
-                support_lvl = recent.iloc[peak_idx:]["Low"].min()
-                stop_lvl = recent.iloc[-6:-1]["Low"].min()
-                if stop_lvl >= curr["Close"]:
-                    stop_lvl = curr["Low"] * 0.98
-
-                plot_df = sub_df.tail(180).reset_index(drop=True)
-                offset = len(plot_df) - len(recent)
-                trend_coords = [(peak_idx + offset, peak_price), (curr_idx + offset, trend_resistance)]
-
-                send_alert(
-                    ticker=ticker,
-                    pattern_he="פריצת קו מגמה יורד",
-                    pattern_en="DESCENDING TRENDLINE",
-                    plot_df=plot_df,
-                    resistance=trend_resistance,
-                    support=support_lvl,
-                    stop=stop_lvl,
-                    target=peak_price,
-                    mcap=mcap,
-                    extra_label="Trend Drop",
-                    extra_val=f"{drop_pct:.1f}%  •  {bars_count} bars",
-                    trend_coords=trend_coords,
-                    next_res=None,
-                    is_box=False
-                )
-
-    # 2. פריצת מלבן / Darvas Box (חלונות קצרים וארוכים: 12 עד 170 נרות אחורה)
-    max_lookback = min(170, len(sub_df) - 1)
-    candidate_windows = [w for w in [15, 25, 40, 65, 95, 130, 165] if w <= max_lookback]
+    # ---- PATTERN A: VCP / Tight Darvas Box Breakout (Real Consolidation "Meat") ----
+    max_lookback = min(75, len(sub_df) - 1)
+    candidate_windows = [w for w in [15, 25, 35, 50, 65] if w <= max_lookback]
 
     best_box = None
     for w in candidate_windows:
         box_df = sub_df.iloc[-(w + 1):-1]
-        box_high = box_df["High"].max()
-        box_low = box_df["Low"].min()
+        box_high = float(box_df["High"].max())
+        box_low = float(box_df["Low"].min())
         box_range_pct = ((box_high - box_low) / box_low) * 100
-        max_allowed_range = 20.0 if w <= 45 else 32.0
 
-        if box_range_pct <= max_allowed_range and prev["Close"] <= box_high and curr["Close"] > box_high:
-            best_box = (w, box_high, box_low, box_range_pct)
+        # Tight box <= 14% range (eliminates wild gap-ridden boxes)
+        if box_range_pct > 14.0:
+            continue
+
+        # Must break cleanly above box_high today (and not already overextended > 4% above box)
+        pct_above = ((curr["Close"] - box_high) / box_high) * 100
+        if not (prev["Close"] <= box_high and 0.1 <= pct_above <= 4.0):
+            continue
+
+        # "Meat" check: At least 65% of closes inside the box must sit in upper 70% of box (no hollow gaps)
+        floor_70 = box_low + 0.30 * (box_high - box_low)
+        meat_ratio = (box_df["Close"] >= floor_70).mean()
+        if meat_ratio < 0.65:
+            continue
+
+        # VCP Tightness: Last 5 days ATR/range tighter than earlier box days
+        recent_5_rng = ((box_df["High"].tail(5) - box_df["Low"].tail(5)) / box_df["Close"].tail(5)).mean()
+        early_rng = ((box_df["High"].iloc[:-5] - box_df["Low"].iloc[:-5]) / box_df["Close"].iloc[:-5]).mean()
+        if early_rng > 0 and recent_5_rng > early_rng * 1.05:
+            continue
+
+        best_box = (w, box_high, box_low, box_range_pct, recent_5_rng / early_rng if early_rng > 0 else 1.0)
 
     if best_box is not None:
-        w, box_high, box_low, box_range_pct = best_box
-        stop_lvl = sub_df.iloc[-6:-1]["Low"].min()
-        if stop_lvl >= curr["Close"]:
+        w, box_high, box_low, box_range_pct, tightness = best_box
+        # Stop below recent 5-day swing low (or mid-box)
+        stop_lvl = float(sub_df.iloc[-6:-1]["Low"].min())
+        if stop_lvl >= curr["Close"] * 0.985:
             stop_lvl = box_low
+        risk = curr["Close"] - stop_lvl
+        if risk <= 0:
+            return None
 
-        plot_df = sub_df.tail(180).reset_index(drop=True)
-        higher_peaks = plot_df[plot_df["High"] > curr["Close"]]["High"]
-        next_res = float(higher_peaks.max()) if not higher_peaks.empty else None
-        target_lvl = next_res if next_res is not None else curr["Close"] + (box_high - box_low) * 1.2
+        # Target based on measured move (box height) or 2.5R
+        measured_target = box_high + (box_high - box_low)
+        target_lvl = max(measured_target, curr["Close"] + 2.5 * risk)
+        rr = (target_lvl - curr["Close"]) / risk
 
-        send_alert(
-            ticker=ticker,
-            pattern_he="פריצת מלבן / דרווס בוקס",
-            pattern_en="RECTANGLE / DARVAS BOX",
-            plot_df=plot_df,
-            resistance=box_high,
-            support=box_low,
-            stop=stop_lvl,
-            target=target_lvl,
-            mcap=mcap,
-            extra_label="Box Range",
-            extra_val=f"{box_range_pct:.1f}%  •  {w} bars",
-            trend_coords=None,
-            next_res=next_res,
-            is_box=True
-        )
+        plot_df = sub_df.tail(140).reset_index(drop=True)
+        bx_end = len(plot_df) - 2
+        bx_start = max(0, bx_end - w + 1)
+
+        score = (curr["Rel_Vol"] * 20) + (rs_vs_spy * 1.5) + ((14.0 - box_range_pct) * 2.0) + (rr * 5)
+        return {
+            "score": score,
+            "ticker": ticker,
+            "pattern_he": "פריצת התכנסות VCP / בוקס הדוק",
+            "pattern_en": "VCP / TIGHT BOX",
+            "plot_df": plot_df,
+            "resistance": box_high,
+            "support": box_low,
+            "stop": stop_lvl,
+            "target": target_lvl,
+            "mcap": mcap,
+            "rs_spy": rs_vs_spy,
+            "extra_label": "Box / Tight",
+            "extra_val": f"{box_range_pct:.1f}% ({w}d)  •  VCP {tightness:.2f}x",
+            "trend_coords": None,
+            "box_span": (bx_start, bx_end),
+        }
+
+    # ---- PATTERN B: Clean Unbroken Descending Trendline Breakout ----
+    recent = sub_df.tail(65).reset_index(drop=True)
+    search_window = recent.iloc[:-10]
+    peak_idx = int(search_window["High"].idxmax())
+    peak_price = float(recent.loc[peak_idx, "High"])
+
+    # Peak must not be a crazy spike > 18% above current price
+    if ((peak_price - curr["Close"]) / curr["Close"]) * 100 > 18.0:
+        return None
+
+    mid_df = recent.iloc[peak_idx + 4:-2]
+    if len(mid_df) >= 4:
+        valid_slopes = []
+        for idx, row in mid_df.iterrows():
+            s = (float(row["High"]) - peak_price) / (idx - peak_idx)
+            if s >= 0:
+                continue
+            # STRICT CHECK: No bar between peak_idx and yesterday may close above this line!
+            broken = False
+            for check_i in range(peak_idx + 1, len(recent) - 1):
+                line_val = peak_price + s * (check_i - peak_idx)
+                if float(recent.loc[check_i, "Close"]) > line_val * 1.002:
+                    broken = True
+                    break
+            if not broken:
+                valid_slopes.append((s, int(idx)))
+
+        if valid_slopes:
+            # Pick the tightest valid downward slope (highest resistance line)
+            best_slope, touch_idx = max(valid_slopes, key=lambda x: x[0])
+            curr_idx = len(recent) - 1
+            trend_res = peak_price + best_slope * (curr_idx - peak_idx)
+            prev_res = peak_price + best_slope * (curr_idx - 1 - peak_idx)
+            pct_above = ((curr["Close"] - trend_res) / trend_res) * 100
+
+            if prev["Close"] <= prev_res and 0.1 <= pct_above <= 4.0:
+                bars_count = curr_idx - peak_idx
+                support_lvl = float(recent.iloc[peak_idx:]["Low"].min())
+                stop_lvl = float(recent.iloc[-6:-1]["Low"].min())
+                if stop_lvl >= curr["Close"] * 0.985:
+                    stop_lvl = support_lvl
+                risk = curr["Close"] - stop_lvl
+                if risk <= 0:
+                    return None
+
+                target_lvl = max(peak_price, curr["Close"] + 2.5 * risk)
+                rr = (target_lvl - curr["Close"]) / risk
+
+                plot_df = sub_df.tail(140).reset_index(drop=True)
+                offset = len(plot_df) - len(recent)
+                trend_coords = [(peak_idx + offset, peak_price), (curr_idx + offset, trend_res)]
+
+                score = (curr["Rel_Vol"] * 20) + (rs_vs_spy * 1.5) + (rr * 5)
+                return {
+                    "score": score,
+                    "ticker": ticker,
+                    "pattern_he": "פריצת קו מגמה נקי (ללא שבירות)",
+                    "pattern_en": "CLEAN TRENDLINE",
+                    "plot_df": plot_df,
+                    "resistance": trend_res,
+                    "support": support_lvl,
+                    "stop": stop_lvl,
+                    "target": target_lvl,
+                    "mcap": mcap,
+                    "rs_spy": rs_vs_spy,
+                    "extra_label": "Trend Span",
+                    "extra_val": f"{bars_count} bars  •  RS vs SPY +{rs_vs_spy:.1f}%",
+                    "trend_coords": trend_coords,
+                    "box_span": None,
+                }
+
+    return None
 
 
-def send_alert(ticker, pattern_he, pattern_en, plot_df, resistance, support, stop, target, mcap, extra_label, extra_val, trend_coords, next_res=None, is_box=False):
+def send_alert(setup):
+    ticker = setup["ticker"]
+    plot_df = setup["plot_df"]
+    resistance = setup["resistance"]
+    support = setup["support"]
+    stop = setup["stop"]
+    target = setup["target"]
+    mcap = setup["mcap"]
+
     curr = plot_df.iloc[-1]
-    price = curr["Close"]
+    price = float(curr["Close"])
     pct_above = ((price - resistance) / resistance) * 100
-    rel_vol = curr["Rel_Vol"]
-    atr = curr["ATR_Pct"]
-    vs_200ma = "above ✓" if pd.notna(curr["SMA200"]) and price > curr["SMA200"] else "below ✗"
+    rel_vol = float(curr["Rel_Vol"])
+    atr = float(curr["ATR_Pct"])
 
     stop_pct = ((stop - price) / price) * 100
     target_pct = ((target - price) / price) * 100
     rr = abs((target - price) / (price - stop)) if price != stop else 0
     atr_dot = "🟢" if atr < 3.0 else ("🟡" if atr < 5.5 else "🔴")
 
-    generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop, target, trend_coords, next_res, is_box)
+    generate_modern_chart(
+        ticker, plot_df, setup["pattern_en"], resistance, support, stop, target,
+        setup["trend_coords"], setup["box_span"]
+    )
 
+    nl = chr(10)
     table_lines = [
         "```",
-        f"{pattern_en:<24} •  Daily",
+        f"{setup['pattern_en']:<24} •  Daily Long",
         "──────────────────────────────────────",
         f"Price         ${price:.2f}",
         f"Market Cap    {format_mcap(mcap)}",
-        f"Resistance    {resistance:.2f}   ▲ +{pct_above:.2f}%",
-        f"Rel Volume    {rel_vol:.2f}×",
+        f"Breakout Lvl  {resistance:.2f}   ▲ +{pct_above:.2f}%",
+        f"Rel Volume    {rel_vol:.2f}x",
+        f"RS vs SPY     +{setup['rs_spy']:.1f}% (20d)",
         f"ATR (Daily)   {atr:.2f}%  {atr_dot}",
-        f"{extra_label:<13} {extra_val}",
-        f"vs 200MA      {vs_200ma}",
+        f"{setup['extra_label']:<13} {setup['extra_val']}",
+        f"Trend Filter  >EMA50 & >SMA200 ✓",
         f"Entry         {price:.2f}",
         f"Stop          {stop:.2f}   ({stop_pct:.1f}%)",
         f"Target        {target:.2f}   (+{target_pct:.1f}%)",
         f"R : R         {rr:.2f}",
         "```"
     ]
-    table_text = "\n".join(table_lines)
+    table_text = nl.join(table_lines)
 
     tv_link = f"https://www.tradingview.com/chart/?symbol={ticker}"
     desc_lines = [
-        f"**{ticker} פרץ תבנית {pattern_he} מעל התנגדות {resistance:.2f}**",
+        f"**{ticker} — {setup['pattern_he']} מעל {resistance:.2f}**",
         table_text,
         f"[📊 פתח ב-TradingView]({tv_link})"
     ]
@@ -418,11 +537,11 @@ def send_alert(ticker, pattern_he, pattern_en, plot_df, resistance, support, sto
     payload = {
         "embeds": [
             {
-                "title": f"🐍 {ticker} — {pattern_he} • Daily",
-                "description": "\n".join(desc_lines),
+                "title": f"🏆 {ticker} — {setup['pattern_he']} • Daily",
+                "description": nl.join(desc_lines),
                 "color": 2278750,
                 "image": {"url": "attachment://chart.png"},
-                "footer": {"text": f"Massive Market Scanner • {curr['Date']} IL"}
+                "footer": {"text": f"Massive Pro Scanner • {curr['Date']} IL"}
             }
         ]
     }
@@ -433,7 +552,7 @@ def send_alert(ticker, pattern_he, pattern_en, plot_df, resistance, support, sto
             "files": ("chart.png", f, "image/png")
         }
         requests.post(WEBHOOK_URL, files=files)
-        print(f"Alert sent to Discord for {ticker}!")
+        print(f"Pro Alert sent to Discord for {ticker} (Score: {setup['score']:.1f})!")
         time.sleep(2.5)
 
 
@@ -445,9 +564,19 @@ if __name__ == "__main__":
         df = update_daily_grouped(df)
 
     mcaps_cache = load_market_caps()
+    spy_20d_ret = get_spy_20d_return()
 
+    setups = []
     for ticker, sub in df.groupby("Ticker"):
         sub = calculate_indicators(sub)
-        check_patterns_and_alert(ticker, sub, mcaps_cache)
+        res = find_best_setup(ticker, sub, mcaps_cache, spy_20d_ret)
+        if res is not None:
+            setups.append(res)
 
     save_market_caps(mcaps_cache)
+
+    # Sort by highest quality score and send only the top setups
+    setups.sort(key=lambda x: x["score"], reverse=True)
+    print(f"Found {len(setups)} qualified setups. Sending top {min(len(setups), MAX_ALERTS_PER_DAY)}...")
+    for s in setups[:MAX_ALERTS_PER_DAY]:
+        send_alert(s)
