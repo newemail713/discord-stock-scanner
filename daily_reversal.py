@@ -407,16 +407,12 @@ def format_card(c):
         missing.append("150 SMA")
 
     tp_text = build_tp_guidance(c["price"], c["high"], c["low"], ind)
-    warn_line = f"
-⚠️ **לבדיקה ידנית:** חסר {', '.join(missing)}" if missing else ""
+    warn_line = f"⚠️ **לבדיקה ידנית:** חסר {', '.join(missing)}" if missing else ""
 
     return (
-        f"🟢 **{c['t']}** (`${c['price']:.2f}` | {c['pct']:+.2f}% vs Y-Hi) · {status} · שווי שוק: **{format_mcap(c['mcap'])}**
-"
-        f"• **סטופ וטריגר:** Trig `>{c['high']:.2f}` | Stop `<{c['low']:.2f}` (סיכון: `${c['risk']:.2f}` / `{c['range_pct']:.1f}%` | נפח `{c['vol_ratio']:.1f}x`)
-"
-        f"• **אינדיקטורים:** ATR(14): `{atr_str}` | RSI(14): `{rsi_str}` | CCI(20): `{cci_str}` | 150 SMA: {sma150_str}
-"
+        f"🟢 **{c['t']}** (`${c['price']:.2f}` | {c['pct']:+.2f}% vs Y-Hi) · {status} · שווי שוק: **{format_mcap(c['mcap'])}**"
+        f"• **סטופ וטריגר:** Trig `>{c['high']:.2f}` | Stop `<{c['low']:.2f}` (סיכון: `${c['risk']:.2f}` / `{c['range_pct']:.1f}%` | נפח `{c['vol_ratio']:.1f}x`)"
+        f"• **אינדיקטורים:** ATR(14): `{atr_str}` | RSI(14): `{rsi_str}` | CCI(20): `{cci_str}` | 150 SMA: {sma150_str}"
         f"• **ניהול ומימוש רווחים:** {tp_text}{warn_line}"
     )
 
@@ -428,18 +424,14 @@ def send_chunked_cards(cands):
     for c in cands:
         card = format_card(c)
         if cur_len + len(card) + 2 > 1850 and batch:
-            post({"content": "
-
-".join(batch)})
+            post({"content": "".join(batch)})
             batch = [card]
             cur_len = len(card)
         else:
             batch.append(card)
             cur_len += len(card) + 2
     if batch:
-        post({"content": "
-
-".join(batch)})
+        post({"content": "".join(batch)})
 
 
 def main():
@@ -450,10 +442,8 @@ def main():
         embed = {
             "title": "🔄 Strat Daily Reversal — LONG ONLY (Filtered)",
             "description": (
-                f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}
-"
-                f"Scanned: **{scanned}** | Matches: **0**
-"
+                f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}"
+                f"Scanned: **{scanned}** | Matches: **0**"
                 f"אין מניות שעמדו בכל תנאי הסינון היום (2D→3, 15m Low First, >50 EMA, FTFC Green, Vol ≥1.2x, Top 35% Close, MCap ≥$4B)."
             ),
             "color": 0x808080,
@@ -465,8 +455,7 @@ def main():
     embed = {
         "title": f"🔄 Strat Daily Reversal — LONG ONLY ({len(cands)})",
         "description": (
-            f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M} | נסרקו: **{scanned}** מניות
-"
+            f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M} | נסרקו: **{scanned}** מניות"
             f"סינון: `2D→3` · `15m Low First` · `>50 EMA` · `FTFC Green` · `Vol ≥1.2x` · `Top 35% Close` · `MCap ≥$4B`"
         ),
         "color": 0x2ECC71,
@@ -476,8 +465,7 @@ def main():
 
     # TradingView copy-paste watchlist block
     tickers_str = ",".join(c["t"] for c in cands)
-    post({"content": f"📋 **TradingView Watchlist ({len(cands)}):**
-```{tickers_str}```"})
+    post({"content": f"📋 **TradingView Watchlist ({len(cands)}):**```{tickers_str}```"})
 
     # Detailed trade management cards
     send_chunked_cards(cands)
