@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""StratNinja_UnusualVolume - Unusual Volume + Institutional Flow -> Discord webhook.
+"""StratNinja_UnusualVolume (Position Trading Pro) - Institutional Flow -> Discord webhook.
 
-Detects stocks trading on abnormal volume relative to their 20-day average:
-  Extreme Volume : >= 3.0x 20-day avg (heavy institutional activity)
-  High Volume    : 2.0x - 3.0x 20-day avg (strong momentum & interest)
-  Above Average  : 1.5x - 2.0x 20-day avg (elevated participation)
+Upgrades for Position Trading (Weeks to Months):
+1. Noise filter on 'Above Average' (1.5x - 2.0x): requires BOTH SMA200 trend alignment
+   AND a 20-day High/Low breakout so only genuine institutional accumulation/distribution passes.
+2. Episodic Pivot / Gap Guard (> 12% daily move): flags extreme gap days (like +28% on earnings)
+   to avoid chasing Day-2 profit taking and wait for a pullback to EMA10.
+3. Market Cap filter (>= $4B) checked ONLY on candidates, with manual review fallback.
+4. Full Technical Trade Card per ticker: Position Stop (1.5x ATR / bar low), ATR(14),
+   RSI(14), CCI(20), 150 SMA status, and Position Take-Profit Guidance (2R, 4R, 50 SMA trail).
+5. Clean string construction (SEP = chr(10)) & safe Discord chunking.
 
-Quality filters built-in:
-  - Price range: $2 - $2,000
-  - Directional conviction: >= 1.0% daily move + strong close (top/bottom 45% of bar)
-  - Separates Accumulation (LONG / Green) from Distribution (SHORT / Red)
-  - Flags 20-day High/Low breakouts (🚀) and SMA200 trend alignment (🏆)
-
-pip install yfinance pandas requests
+pip install yfinance pandas numpy requests tzdata
 1. python unusual_volume.py
    Test without sending (Windows cmd):  set DRY_RUN=1  &&  python unusual_volume.py
 """
@@ -20,8 +19,10 @@ import datetime as dt
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
@@ -29,11 +30,14 @@ import yfinance as yf
 # ---- settings ---------------------------------------------------------------
 WEBHOOK_URL = "https://discord.com/api/webhooks/1579631181119496263/RIGZByNLz3S-QMx3kCxY0oSXBiU2WZARfqaMMvT6sgE4gFIgtQ5HRFrpw5xTsAxMDqL5"
 BOT_NAME = "StratNinja_UnusualVolume"
-MIN_PRICE, MAX_PRICE = 2, 2000
+MIN_PRICE, MAX_PRICE = 5, 2000
+MIN_MCAP = 4_000_000_000
 AVG_VOL_LEN = 20
-MIN_MOVE_PCT = 1.0         # minimum absolute daily % change to filter flat churn
-CLOSE_STRENGTH = 0.55      # LONG close in top 45% of bar; SHORT in bottom 45%
-MAX_ROWS = 20              # detailed rows shown per tier
+MIN_MOVE_PCT = 1.2
+EXTREME_GAP_PCT = 12.0
+CLOSE_STRENGTH = 0.55
+SEP = chr(10)
+
 try:
     TZ = ZoneInfo("Asia/Jerusalem")
 except Exception:
@@ -42,12 +46,12 @@ except Exception:
 TIERS = [
     ("Extreme", "🚨", "Extreme Volume (≥ 3.0x)"),
     ("High", "🔥", "High Volume (2.0x – 3.0x)"),
-    ("Above", "⚡", "Above Average (1.5x – 2.0x)"),
+    ("Above", "⚡", "Above Average (1.5x – 2.0x · פריצה + מגמה)"),
 ]
 
 SIDES = {
-    "LONG": ("🟢", 0x57F287, "📈 **איסוף (לונג)** = ווליום חריג + סגירה ירוקה חזקה"),
-    "SHORT": ("🔴", 0xED4245, "📉 **פיזור (שורט)** = ווליום חריג + סגירה אדומה חלשה"),
+    "LONG": ("🟢", 0x57F287, "📈 **איסוף מוסדי (פוזישן לונג)** = ווליום חריג + סגירה ירוקה חזקה"),
+    "SHORT": ("🔴", 0xED4245, "📉 **פיזור מוסדי (פוזישן שורט)** = ווליום חריג + סגירה אדומה חלשה"),
 }
 
 TICKERS = [
@@ -150,18 +154,16 @@ TICKERS = [
     "WK", "WLK", "WM", "WMB", "WMS", "WMT", "WOLF", "WOOF", "WPC", "WRB",
     "WSC", "WSM", "WSO", "WST", "WTFC", "WTM", "WTRG", "WTS", "WTW", "WU",
     "WWD", "WY", "WYNN", "XEL", "XOM", "XPO", "XRAY", "XYL", "XYZ", "YETI",
-    "YUM", "Z", "ZBH", "ZBRA", "ZG", "ZION", "ZM", "ZS", "ZTS", "ZWS"
+    "YUM", "Z", "ZBH", "ZBRA", "ZG", "ZION", "ZM", "ZS", "ZTS", "ZWS",
 ]
 
 
-# ---- data -------------------------------------------------------------------
+# ---- data & indicators ------------------------------------------------------
 def yahoo(t):
-    """Yahoo writes class shares with a dash (BRK-B); TradingView with a dot (BRK.B)."""
     return t.replace(".", "-")
 
 
 def download(tickers, interval, period, chunk=100):
-    """Downloads in chunks so Yahoo doesn't throttle one huge request."""
     frames = []
     for i in range(0, len(tickers), chunk):
         part = [yahoo(t) for t in tickers[i:i + chunk]]
@@ -173,16 +175,104 @@ def download(tickers, interval, period, chunk=100):
 
 
 def get(data, sym):
-    """One ticker's OHLCV table, or None if Yahoo returned nothing for it."""
     try:
         return data[sym].dropna()
     except KeyError:
         return None
 
 
+def calc_indicators(df):
+    close = df["Close"]
+    high = df["High"]
+    low = df["Low"]
+
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        (high - low),
+        (high - prev_close).abs(),
+        (low - prev_close).abs(),
+    ], axis=1).max(axis=1)
+    atr14 = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+
+    delta = close.diff()
+    up = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    dn = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rs = up / dn.replace(0, np.nan)
+    rsi14 = float((100 - (100 / (1 + rs))).iloc[-1])
+
+    tp = (high + low + close) / 3.0
+    sma_tp = tp.rolling(20).mean()
+    mad_tp = tp.rolling(20).apply(lambda x: np.abs(x - x.mean()).mean(), raw=True)
+    cci20 = float(((tp - sma_tp) / (0.015 * mad_tp.replace(0, np.nan))).iloc[-1])
+
+    ema10 = float(close.ewm(span=10, adjust=False).mean().iloc[-1])
+    sma50 = float(close.rolling(50).mean().iloc[-1]) if len(close) >= 50 else None
+    sma150 = float(close.rolling(150).mean().iloc[-1]) if len(close) >= 150 else None
+
+    return {
+        "atr": atr14,
+        "rsi": rsi14,
+        "cci": cci20,
+        "ema10": ema10,
+        "sma50": sma50,
+        "sma150": sma150,
+    }
+
+
+def fetch_mcap(tickers):
+    results = {}
+
+    def worker(t):
+        mcap = None
+        try:
+            tk = yf.Ticker(yahoo(t))
+            fi = getattr(tk, "fast_info", None)
+            if fi:
+                mcap = fi.get("marketCap") or fi.get("market_cap")
+            if not mcap:
+                info = tk.info or {}
+                mcap = info.get("marketCap")
+        except Exception:
+            pass
+        return t, mcap
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for t, mcap in ex.map(worker, tickers):
+            results[t] = mcap
+    return results
+
+
+def position_tp_guidance(r):
+    side = r["side"]
+    trig = r["trig"]
+    stop = r["stop"]
+    atr = r["atr"]
+    sma50 = r["sma50"]
+    risk = abs(trig - stop)
+
+    notes = []
+    if side == "LONG":
+        tp1 = trig + 2.0 * risk
+        tp2 = trig + 4.0 * risk
+        trail_ref = f"SMA50 (`${sma50:.2f}`)" if sma50 else f"EMA10 (`${r['ema10']:.2f}`)"
+        notes.append(f"פוזישן: יעד 1 (2R): `${tp1:.2f}` | יעד 2 (4R): `${tp2:.2f}` | נגרר: {trail_ref}")
+        if r["is_ep_gap"]:
+            notes.append(f"⚠️ זינוק חריג (+{r['chg']:.1f}%) -> אל תרדוף ב-Day 2! המתן לתיקון 2-4 ימים ל-EMA10 (`${r['ema10']:.2f}`)")
+    else:
+        tp1 = trig - 2.0 * risk
+        tp2 = trig - 4.0 * risk
+        trail_ref = f"SMA50 (`${sma50:.2f}`)" if sma50 else f"EMA10 (`${r['ema10']:.2f}`)"
+        notes.append(f"פוזישן: יעד 1 (2R): `${tp1:.2f}` | יעד 2 (4R): `${tp2:.2f}` | נגרר: {trail_ref}")
+        if r["is_ep_gap"]:
+            notes.append(f"⚠️ צניחה חריגה ({r['chg']:.1f}%) -> אל תרדוף! המתן לריבאונד ל-EMA10 (`${r['ema10']:.2f}`)")
+
+    if pd.notna(atr) and atr > 0:
+        notes.append(f"ATR: `${atr:.2f}`")
+    return " · ".join(notes)
+
+
 # ---- scan -------------------------------------------------------------------
 def classify(df):
-    """Analyzes the last bar for unusual volume with directional conviction."""
     if len(df) < AVG_VOL_LEN + 2:
         return None
     cur, prev = df.iloc[-1], df.iloc[-2]
@@ -220,13 +310,25 @@ def classify(df):
     else:
         tier = "Above"
 
-    # Quality flags: 20-day breakout/breakdown & SMA200 trend alignment
     prev_20 = df.iloc[-(AVG_VOL_LEN + 1):-1]
     is_brk = (price > float(prev_20.High.max())) if side == "LONG" else (price < float(prev_20.Low.min()))
     with_trend = False
     if len(df) >= 200:
         sma200 = float(df.Close.iloc[-200:].mean())
         with_trend = (price > sma200) if side == "LONG" else (price < sma200)
+
+    # For 'Above' tier (1.5x-2.0x), require BOTH 20D breakout AND SMA200 trend to eliminate noise
+    if tier == "Above" and not (is_brk and with_trend):
+        return None
+
+    ind = calc_indicators(df)
+    atr_pad = ind["atr"] if pd.notna(ind["atr"]) else (price * 0.02)
+    if side == "LONG":
+        trig = float(cur.High)
+        stop = min(float(cur.Low), trig - 1.5 * atr_pad)
+    else:
+        trig = float(cur.Low)
+        stop = max(float(cur.High), trig + 1.5 * atr_pad)
 
     return {
         "side": side,
@@ -236,14 +338,21 @@ def classify(df):
         "vol_ratio": vol_ratio,
         "is_brk": is_brk,
         "with_trend": with_trend,
-        "high": float(cur.High),
-        "low": float(cur.Low),
+        "is_ep_gap": abs(chg_pct) >= EXTREME_GAP_PCT,
+        "trig": trig,
+        "stop": stop,
+        "atr": ind["atr"],
+        "rsi": ind["rsi"],
+        "cci": ind["cci"],
+        "ema10": ind["ema10"],
+        "sma50": ind["sma50"],
+        "sma150": ind["sma150"],
     }
 
 
 def scan():
     data = download(TICKERS, "1d", "1y")
-    found = {s: {t: [] for t, _, _ in TIERS} for s in SIDES}
+    raw_hits = []
     scanned = 0
 
     for t in TICKERS:
@@ -254,14 +363,26 @@ def scan():
         res = classify(df)
         if res:
             res["t"] = t
-            found[res["side"]][res["tier"]].append(res)
+            raw_hits.append(res)
 
-    # Sort each tier: breakouts + trend aligned first, then highest volume ratio
+    found = {s: {t: [] for t, _, _ in TIERS} for s in SIDES}
+    if not raw_hits:
+        return found, scanned
+
+    mcaps = fetch_mcap(sorted({r["t"] for r in raw_hits}))
+    for r in raw_hits:
+        mcap = mcaps.get(r["t"])
+        if mcap is not None and mcap < MIN_MCAP:
+            continue
+        r["mcap"] = mcap
+        r["mcap_missing"] = (mcap is None)
+        found[r["side"]][r["tier"]].append(r)
+
     for side in found:
         for tier in found[side]:
             found[side][tier].sort(
-                key=lambda r: (r["is_brk"], r["with_trend"], r["vol_ratio"]),
-                reverse=True
+                key=lambda r: (not r["is_ep_gap"], r["is_brk"], r["with_trend"], r["vol_ratio"]),
+                reverse=True,
             )
     return found, scanned
 
@@ -270,13 +391,8 @@ def scan():
 def post(payload):
     payload["username"] = BOT_NAME
     if os.environ.get("DRY_RUN"):
-        try:
-            print(json.dumps(payload, ensure_ascii=False, indent=1))
-        except UnicodeEncodeError:
-            print(json.dumps(payload, ensure_ascii=True, indent=1))
+        print(json.dumps(payload, ensure_ascii=False, indent=1))
         return
-    if "PASTE_YOUR" in WEBHOOK_URL:
-        raise SystemExit("Paste your webhook URL into WEBHOOK_URL at the top of the file.")
     while True:
         r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
         if r.status_code == 429:
@@ -286,57 +402,98 @@ def post(payload):
         return
 
 
+def format_card(r):
+    side = r["side"]
+    risk = abs(r["trig"] - r["stop"])
+    risk_pct = (risk / r["trig"] * 100) if r["trig"] > 0 else 0.0
+
+    tags = [f"Vol **{r['vol_ratio']:.1f}x**"]
+    if r["is_ep_gap"]:
+        tags.append("⏳Episodic Pivot (המתן לתיקון)")
+    else:
+        tags.append("✅פריצה נקייה")
+    if r["is_brk"]:
+        tags.append("🚀פריצת 20D")
+    if r["with_trend"]:
+        tags.append("🏆SMA200")
+    if r["mcap_missing"]:
+        tags.append("⚠️ שווי שוק לבדיקה ידנית")
+    else:
+        tags.append(f"MCap `${r['mcap'] / 1e9:.1f}B`")
+
+    missing_ind = []
+    atr_str = f"${r['atr']:.2f} ({r['atr'] / r['price'] * 100:.1f}%)" if pd.notna(r["atr"]) else "N/A"
+    if pd.isna(r["atr"]):
+        missing_ind.append("ATR")
+    rsi_str = f"{r['rsi']:.0f}" if pd.notna(r["rsi"]) else "N/A"
+    if pd.isna(r["rsi"]):
+        missing_ind.append("RSI")
+    cci_str = f"{r['cci']:.0f}" if pd.notna(r["cci"]) else "N/A"
+    if pd.isna(r["cci"]):
+        missing_ind.append("CCI")
+
+    if r["sma150"] is not None:
+        rel = "מעל" if r["price"] > r["sma150"] else "מתחת ל-"
+        sma_str = f"{rel} 150 SMA (`${r['sma150']:.2f}`)"
+    else:
+        sma_str = "150 SMA N/A"
+        missing_ind.append("150 SMA")
+
+    miss_note = f" | ⚠️ חסר לבדיקה: {','.join(missing_ind)}" if missing_ind else ""
+    tp_text = position_tp_guidance(r)
+
+    if side == "LONG":
+        trig_line = f"Trig > `${r['trig']:.2f}` | Position Stop < `${r['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+    else:
+        trig_line = f"Trig < `${r['trig']:.2f}` | Position Stop > `${r['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+
+    lines = [
+        f"**{r['t']}** `${r['price']:,.2f}` (`{r['chg']:+.1f}%`) · {' · '.join(tags)}",
+        f"• {trig_line}",
+        f"• מדדים: ATR `{atr_str}` | RSI `{rsi_str}` | CCI `{cci_str}` | {sma_str}{miss_note}",
+        f"• ניהול פוזישן: {tp_text}",
+    ]
+    return SEP.join(lines)
+
+
 def main():
     found, scanned = scan()
     now = dt.datetime.now(TZ)
     nl = sum(len(v) for v in found["LONG"].values())
     ns = sum(len(v) for v in found["SHORT"].values())
 
+    desc_lines = [
+        f"📅 {now:%d-%m-%Y %H:%M} IL",
+        f"סרקנו: **{scanned}** | 🟢 איסוף (לונג): **{nl}** | 🔴 פיזור (שורט): **{ns}** (`> $4B`)",
+        "🚨 Extreme ≥ 3.0x | 🔥 High 2.0x–3.0x | ⚡ Above 1.5x–2.0x (פריצה + מגמה)",
+        "✅ פריצה נקייה (מוכן) · ⏳ Episodic Pivot (>12% — המתן לתיקון) · 🏆 SMA200",
+    ]
     post({"embeds": [{
-        "title": "📊 Unusual Volume Scanner — כסף מוסדי בתנועה",
-        "description": (
-            f"📅 {now:%d-%m-%Y %H:%M} IL\n"
-            f"סרקנו: **{scanned}** | 🟢 איסוף (לונג): **{nl}** | 🔴 פיזור (שורט): **{ns}**\n"
-            f"🚨 Extreme ≥ 3.0x | 🔥 High 2.0x–3.0x | ⚡ Above 1.5x–2.0x\n"
-            f"🚀 פריצת/שבירת 20 יום | 🏆 עם מגמת SMA 200"
-        ),
+        "title": "📊 Unusual Volume — Institutional Position Pro",
+        "description": SEP.join(desc_lines),
         "color": 0x3498DB,
-        "footer": {"text": "StratNinja • Unusual Volume"},
+        "footer": {"text": "StratNinja • Institutional Position Flow"},
         "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
     }]})
 
     for side, (dot, color, explain) in SIDES.items():
-        side_total = sum(len(v) for v in found[side].values())
-        if not side_total:
-            continue
         for tier, emoji, heading in TIERS:
             rows = found[side][tier]
             if not rows:
                 continue
-            w = max(len(r["t"]) for r in rows)
-            lines = []
-            for r in rows[:MAX_ROWS]:
-                tags = ("🚀" if r["is_brk"] else "") + ("🏆" if r["with_trend"] else "")
-                trig = r["high"] if side == "LONG" else r["low"]
-                stop = r["low"] if side == "LONG" else r["high"]
-                lines.append(
-                    f"`{r['t']:<{w}}` ${r['price']:,.2f} ({r['chg']:+.1f}%) | "
-                    f"Vol **{r['vol_ratio']:.1f}x** | Trig `{trig:.2f}` Stop `{stop:.2f}` {tags}"
-                )
-            if len(rows) > MAX_ROWS:
-                lines.append(f"… +{len(rows) - MAX_ROWS}")
             paste = ",".join(r["t"] for r in rows[:150])
-            desc = (
-                f"{explain}\n\n"
-                + "\n".join(lines)
-                + f"\n\n📋 **Tickers (copy-paste)**\n```{paste}```"
-            )
-            post({"embeds": [{
-                "title": f"{dot} {emoji} {heading} — {side} ({len(rows)})",
-                "description": desc[:4000],
-                "color": color,
-                "footer": {"text": "Vol vs 20D Avg · StratNinja"},
-            }]})
+            post({"content": f"{dot} {emoji} **{heading} — {side} ({len(rows)})**{SEP}{explain}{SEP}```{paste}```"})
+
+            buf = ""
+            for r in rows:
+                card = format_card(r)
+                if len(buf) + len(card) + 2 > 1850:
+                    post({"content": buf})
+                    buf = card
+                else:
+                    buf = (buf + SEP + SEP + card) if buf else card
+            if buf:
+                post({"content": buf})
 
 
 if __name__ == "__main__":
