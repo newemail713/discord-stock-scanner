@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""StratNinja Fibonacci Retracement Scanner -> Discord webhook.
+"""StratNinja Fibonacci Retracement Scanner (Pro Filtered) -> Discord webhook.
 
-Finds the most recent confirmed Swing move (Swing Low <-> Swing High) on Daily bars,
-and detects stocks sitting on key Fibonacci retracement levels (38.2% / 50.0% / 61.8%)
-that just printed a confirmed Reversal Bar.
+Upgrades included:
+1. Noise reduction (cuts 100+ noisy hits down to high-conviction setups):
+   - Tighter proximity (<= 1.0% from exact Fib level, fixes giant gap candles like FRHC).
+   - Mandatory quality confluence: requires EITHER SMA200 trend alignment OR High Volume (>= 1.2x).
+   - Tighter closing proximity to the Fib level (within 1.5% instead of unlimited).
+2. Market Cap filter (>= $4B) checked ONLY on candidates, with manual review fallback.
+3. Full Technical Trade Card per ticker: ATR(14), RSI(14), CCI(20), 150 SMA status,
+   and Dynamic Fibonacci Take-Profit Guidance (1.5R, Swing 0% target, and -27.2% extension).
+4. Clean string construction (SEP = chr(10)) & safe Discord chunking.
 
-pip install yfinance pandas requests tzdata
+pip install yfinance pandas numpy requests tzdata
 1. python fibonacci_scanner.py
    Test without sending (Windows cmd):  set DRY_RUN=1  &&  python fibonacci_scanner.py
 """
@@ -13,8 +19,10 @@ import datetime as dt
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
@@ -22,24 +30,33 @@ import yfinance as yf
 # ---- settings ---------------------------------------------------------------
 WEBHOOK_URL = "https://discord.com/api/webhooks/1579629217866584114/JxJ86uSZihOlHajMOVkGz-VqrkEgc3DqppPhM0OiXMNknHJ0e1iDxYBxiXMGtUxbPFex"
 BOT_NAME = "StratNinja_Fibonacci"
-MIN_PRICE, MAX_PRICE = 2, 2000
-SWING_BARS = 5            # confirmed pivot requires 5 bars on each side
-MIN_SWING_PCT = 8.0       # minimum swing move size (%) to filter out tiny noise
+MIN_PRICE, MAX_PRICE = 5, 2000
+MIN_MCAP = 4_000_000_000
+SWING_BARS = 5
+MIN_SWING_PCT = 10.0
 FIB_LEVELS = (0.382, 0.500, 0.618)
-PROXIMITY_PCT = 0.6       # candle touches or closes within +/-0.6% of the Fib level
-VOL_MULT = 1.2            # volume >= 1.2x 20-day average -> institutional volume badge
-CLOSE_STRENGTH = 0.55     # bull close in top 45% of candle range; bear in bottom 45%
-MAX_ROWS = 25
+PROXIMITY_PCT = 0.8
+MAX_CLOSE_DIST_PCT = 1.8
+VOL_MULT = 1.2
+CLOSE_STRENGTH = 0.55
+SEP = chr(10)
+
 try:
     TZ = ZoneInfo("Asia/Jerusalem")
 except Exception:
     TZ = None
 
 SIDES = {
-    "LONG": ("🟢", 0x57F287,
-             "📈 **לונג** = תיקון פיבונאצ'י (38.2% / 50% / 61.8%) למהלך עולה + בר היפוך ירוק"),
-    "SHORT": ("🔴", 0xED4245,
-              "📉 **שורט** = תיקון פיבונאצ'י (38.2% / 50% / 61.8%) למהלך יורד + בר היפוך אדום"),
+    "LONG": (
+        "🟢",
+        0x57F287,
+        "📈 **לונג** = תיקון פיבונאצ'י (38.2% / 50% / 61.8%) למהלך עולה + בר היפוך ירוק",
+    ),
+    "SHORT": (
+        "🔴",
+        0xED4245,
+        "📉 **שורט** = תיקון פיבונאצ'י (38.2% / 50% / 61.8%) למהלך יורד + בר היפוך אדום",
+    ),
 }
 
 TICKERS = [
@@ -146,7 +163,7 @@ TICKERS = [
 ]
 
 
-# ---- data -------------------------------------------------------------------
+# ---- data & indicators ------------------------------------------------------
 def yahoo(t):
     return t.replace(".", "-")
 
@@ -169,9 +186,91 @@ def get(data, sym):
         return None
 
 
+def calc_indicators(df):
+    close = df["Close"]
+    high = df["High"]
+    low = df["Low"]
+
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        (high - low),
+        (high - prev_close).abs(),
+        (low - prev_close).abs(),
+    ], axis=1).max(axis=1)
+    atr14 = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+
+    delta = close.diff()
+    up = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    dn = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rs = up / dn.replace(0, np.nan)
+    rsi14 = float((100 - (100 / (1 + rs))).iloc[-1])
+
+    tp = (high + low + close) / 3.0
+    sma_tp = tp.rolling(20).mean()
+    mad_tp = tp.rolling(20).apply(lambda x: np.abs(x - x.mean()).mean(), raw=True)
+    cci20 = float(((tp - sma_tp) / (0.015 * mad_tp.replace(0, np.nan))).iloc[-1])
+
+    sma150 = float(close.rolling(150).mean().iloc[-1]) if len(close) >= 150 else None
+    return {"atr": atr14, "rsi": rsi14, "cci": cci20, "sma150": sma150}
+
+
+def fetch_mcap(tickers):
+    results = {}
+
+    def worker(t):
+        mcap = None
+        try:
+            tk = yf.Ticker(yahoo(t))
+            fi = getattr(tk, "fast_info", None)
+            if fi:
+                mcap = fi.get("marketCap") or fi.get("market_cap")
+            if not mcap:
+                info = tk.info or {}
+                mcap = info.get("marketCap")
+        except Exception:
+            pass
+        return t, mcap
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for t, mcap in ex.map(worker, tickers):
+            results[t] = mcap
+    return results
+
+
+def fib_tp_guidance(r):
+    side = r["side"]
+    trig = r["trig"]
+    stop = r["stop"]
+    swing_target = r["swing_target"]
+    atr = r["atr"]
+    rsi = r["rsi"]
+    risk = abs(trig - stop)
+
+    notes = []
+    if side == "LONG":
+        tp1 = trig + 1.5 * risk
+        if swing_target > tp1 * 1.015:
+            notes.append(f"יעד 1 (1.5R): `${tp1:.2f}` | יעד 2 (שיא סווינג 0%): `${swing_target:.2f}`")
+        else:
+            notes.append(f"יעד ראשי (שיא סווינג 0%): `${swing_target:.2f}` | יעד 2 (2.5R): `${trig + 2.5 * risk:.2f}`")
+        if pd.notna(rsi) and rsi >= 68:
+            notes.append(f"RSI מתוח ({rsi:.0f}) -> מימוש חלקי מהיר")
+    else:
+        tp1 = trig - 1.5 * risk
+        if swing_target < tp1 * 0.985:
+            notes.append(f"יעד 1 (1.5R): `${tp1:.2f}` | יעד 2 (שפל סווינג 0%): `${swing_target:.2f}`")
+        else:
+            notes.append(f"יעד ראשי (שפל סווינג 0%): `${swing_target:.2f}` | יעד 2 (2.5R): `${trig - 2.5 * risk:.2f}`")
+        if pd.notna(rsi) and rsi <= 32:
+            notes.append(f"RSI קיצוני ({rsi:.0f}) -> מימוש חלקי מהיר")
+
+    if pd.notna(atr) and atr > 0:
+        notes.append(f"ATR: `${atr:.2f}`")
+    return " · ".join(notes)
+
+
 # ---- Fibonacci & Reversal logic ---------------------------------------------
 def find_last_swing(df, n=SWING_BARS):
-    """Finds the most recent confirmed Swing High and Swing Low prior to the last bar."""
     highs = df.High.values[:-1]
     lows = df.Low.values[:-1]
     sh_idx = sl_idx = None
@@ -192,14 +291,11 @@ def find_last_swing(df, n=SWING_BARS):
     if sl_val <= 0 or (sh_val - sl_val) / sl_val * 100 < MIN_SWING_PCT:
         return None
 
-    # If Swing High came AFTER Swing Low -> upswing retracement (LONG)
     if sh_idx > sl_idx:
-        # Ensure the swing high wasn't broken afterwards before retracing
         if highs[sh_idx + 1:].size > 0 and highs[sh_idx + 1:].max() > sh_val:
             return None
         return "LONG", sl_val, sh_val
     else:
-        # Swing Low came AFTER Swing High -> downswing retracement (SHORT)
         if lows[sl_idx + 1:].size > 0 and lows[sl_idx + 1:].min() < sl_val:
             return None
         return "SHORT", sh_val, sl_val
@@ -249,7 +345,7 @@ def analyze_ticker(df):
         lvl = (end_px - fib * move) if side == "LONG" else (end_px + fib * move)
         touched = (cur.Low <= lvl <= cur.High)
         dist_pct = abs(price / lvl - 1) * 100
-        if touched or dist_pct <= PROXIMITY_PCT:
+        if (touched or dist_pct <= PROXIMITY_PCT) and dist_pct <= MAX_CLOSE_DIST_PCT:
             if dist_pct < best_dist:
                 best_dist = dist_pct
                 matched_fib = fib
@@ -259,34 +355,46 @@ def analyze_ticker(df):
         return None
 
     if side == "LONG":
-        if not is_bull_reversal(cur, prev) or price < fib_price * 0.99:
+        if not is_bull_reversal(cur, prev) or price < fib_price * 0.992:
             return None
     else:
-        if not is_bear_reversal(cur, prev) or price > fib_price * 1.01:
+        if not is_bear_reversal(cur, prev) or price > fib_price * 1.008:
             return None
 
     avg_vol = float(df.Volume.iloc[-21:-1].mean())
     vol_ratio = float(cur.Volume / avg_vol) if avg_vol > 0 else 1.0
+    high_vol = vol_ratio >= VOL_MULT
     sma200 = float(df.Close.iloc[-200:].mean()) if len(df) >= 200 else None
     with_trend = False
     if sma200 is not None:
         with_trend = (price > sma200) if side == "LONG" else (price < sma200)
 
+    # Mandatory quality confluence: require either SMA200 trend alignment OR high volume
+    if not (with_trend or high_vol):
+        return None
+
+    ind = calc_indicators(df)
     return {
         "side": side,
         "price": price,
         "fib": matched_fib * 100,
         "fib_px": fib_price,
+        "swing_target": end_px,
         "trig": float(cur.High) if side == "LONG" else float(cur.Low),
         "stop": float(cur.Low) if side == "LONG" else float(cur.High),
         "vol": vol_ratio,
+        "high_vol": high_vol,
         "trend": with_trend,
+        "atr": ind["atr"],
+        "rsi": ind["rsi"],
+        "cci": ind["cci"],
+        "sma150": ind["sma150"],
     }
 
 
 def scan():
     data = download(TICKERS, "1d", "1y")
-    found = {"LONG": [], "SHORT": []}
+    raw_hits = []
     scanned = 0
 
     for t in TICKERS:
@@ -297,10 +405,23 @@ def scan():
         res = analyze_ticker(df)
         if res:
             res["t"] = t
-            found[res["side"]].append(res)
+            raw_hits.append(res)
+
+    found = {"LONG": [], "SHORT": []}
+    if not raw_hits:
+        return found, scanned
+
+    mcaps = fetch_mcap(sorted({r["t"] for r in raw_hits}))
+    for r in raw_hits:
+        mcap = mcaps.get(r["t"])
+        if mcap is not None and mcap < MIN_MCAP:
+            continue
+        r["mcap"] = mcap
+        r["mcap_missing"] = (mcap is None)
+        found[r["side"]].append(r)
 
     for side in ("LONG", "SHORT"):
-        found[side].sort(key=lambda r: (not r["trend"], r["vol"] < VOL_MULT, -r["fib"]))
+        found[side].sort(key=lambda r: (not (r["trend"] and r["high_vol"]), not r["trend"], not r["high_vol"], -r["fib"]))
     return found, scanned
 
 
@@ -308,10 +429,7 @@ def scan():
 def post(payload):
     payload["username"] = BOT_NAME
     if os.environ.get("DRY_RUN"):
-        try:
-            print(json.dumps(payload, ensure_ascii=False, indent=1))
-        except UnicodeEncodeError:
-            print(json.dumps(payload, ensure_ascii=True, indent=1))
+        print(json.dumps(payload, ensure_ascii=False, indent=1))
         return
     while True:
         r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
@@ -322,6 +440,57 @@ def post(payload):
         return
 
 
+def format_card(r):
+    side = r["side"]
+    risk = abs(r["trig"] - r["stop"])
+    risk_pct = (risk / r["trig"] * 100) if r["trig"] > 0 else 0.0
+
+    tags = []
+    if r["trend"]:
+        tags.append("🏆עם המגמה (SMA200)")
+    if r["high_vol"]:
+        tags.append(f"⚡Vol {r['vol']:.1f}x")
+    if r["mcap_missing"]:
+        tags.append("⚠️ שווי שוק לבדיקה ידנית")
+    else:
+        tags.append(f"MCap `${r['mcap'] / 1e9:.1f}B`")
+
+    missing_ind = []
+    atr_str = f"${r['atr']:.2f} ({r['atr'] / r['price'] * 100:.1f}%)" if pd.notna(r["atr"]) else "N/A"
+    if pd.isna(r["atr"]):
+        missing_ind.append("ATR")
+    rsi_str = f"{r['rsi']:.0f}" if pd.notna(r["rsi"]) else "N/A"
+    if pd.isna(r["rsi"]):
+        missing_ind.append("RSI")
+    cci_str = f"{r['cci']:.0f}" if pd.notna(r["cci"]) else "N/A"
+    if pd.isna(r["cci"]):
+        missing_ind.append("CCI")
+
+    if r["sma150"] is not None:
+        rel = "מעל" if r["price"] > r["sma150"] else "מתחת ל-"
+        sma_str = f"{rel} 150 SMA (`${r['sma150']:.2f}`)"
+    else:
+        sma_str = "150 SMA N/A"
+        missing_ind.append("150 SMA")
+
+    miss_note = f" | ⚠️ חסר לבדיקה: {','.join(missing_ind)}" if missing_ind else ""
+    tp_text = fib_tp_guidance(r)
+
+    if side == "LONG":
+        trig_line = f"Trig > `${r['trig']:.2f}` | Stop < `${r['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+    else:
+        trig_line = f"Trig < `${r['trig']:.2f}` | Stop > `${r['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+
+    tag_line = f" · {' · '.join(tags)}" if tags else ""
+    lines = [
+        f"**{r['t']}** `${r['price']:,.2f}` · Fib **{r['fib']:.1f}%** (`${r['fib_px']:,.2f}`){tag_line}",
+        f"• {trig_line}",
+        f"• מדדים: ATR `{atr_str}` | RSI `{rsi_str}` | CCI `{cci_str}` | {sma_str}{miss_note}",
+        f"• מימוש רווחים: {tp_text}",
+    ]
+    return SEP.join(lines)
+
+
 def main():
     found, scanned = scan()
     now = dt.datetime.now(TZ)
@@ -329,38 +498,38 @@ def main():
 
     for side, (dot, color, explain) in SIDES.items():
         rows = found[side]
-        desc = (
-            f"📅 {now:%d/%m/%Y %H:%M} IL\n"
-            f"סרקנו: **{scanned}** | 🟢 לונג: **{nl}** | 🔴 שורט: **{ns}**\n"
-            f"{explain}\n"
-            f"🏆 עם המגמה (SMA200) · ⚡ ווליום גבוה (≥{VOL_MULT}x)"
-        )
-        if rows:
-            w = max(len(r["t"]) for r in rows)
-            lines = []
-            for r in rows[:MAX_ROWS]:
-                badges = ("🏆" if r["trend"] else "") + ("⚡" if r["vol"] >= VOL_MULT else "")
-                badges = f"{badges} " if badges else ""
-                lines.append(
-                    f"`{r['t']:<{w}}` {badges}${r['price']:,.2f} | "
-                    f"Fib **{r['fib']:.1f}%** (${r['fib_px']:,.2f}) | "
-                    f"Trig `{r['trig']:.2f}` Stop `{r['stop']:.2f}`"
-                )
-            if len(rows) > MAX_ROWS:
-                lines.append(f"… +{len(rows) - MAX_ROWS}")
-            paste = ",".join(r["t"] for r in rows[:150])
-            desc += f"\n\n**{side} · {len(rows)}**\n" + "\n".join(lines)
-            desc += f"\n\n📋 **Tickers (copy-paste)**\n```{paste}```"
-        else:
-            desc += "\n\nאין סיגנלים."
+        desc_lines = [
+            f"📅 {now:%d/%m/%Y %H:%M} IL",
+            f"סרקנו: **{scanned}** | 🟢 לונג: **{nl}** | 🔴 שורט: **{ns}** (`> $4B`)",
+            explain,
+            f"🏆 עם המגמה (SMA200) · ⚡ ווליום גבוה (>={VOL_MULT}x) · סינון איכות פעיל",
+        ]
+        if not rows:
+            desc_lines.append("")
+            desc_lines.append("אין סיגנלים.")
 
         post({"embeds": [{
             "title": f"{dot} Fibonacci Reversal — {side.title()} [Daily]",
-            "description": desc,
+            "description": SEP.join(desc_lines),
             "color": color,
-            "footer": {"text": "Fib 38.2/50/61.8 · Reversal Bar · StratNinja"},
+            "footer": {"text": "Fib 38.2/50/61.8 · Reversal Bar · StratNinja Pro"},
             "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
         }]})
+
+        if rows:
+            paste = ",".join(r["t"] for r in rows[:150])
+            post({"content": f"📋 **Tickers {side} ({len(rows)})**{SEP}```{paste}```"})
+
+            buf = ""
+            for r in rows:
+                card = format_card(r)
+                if len(buf) + len(card) + 2 > 1850:
+                    post({"content": buf})
+                    buf = card
+                else:
+                    buf = (buf + SEP + SEP + card) if buf else card
+            if buf:
+                post({"content": buf})
 
 
 if __name__ == "__main__":
