@@ -529,8 +529,7 @@ def send_side_messages(emoji, title, items, crowded_sectors):
     if not items:
         return
     tickers_csv = ",".join(c["t"] for c in items)
-    header = f"{emoji} **{title} ({len(items)})**
-```{tickers_csv}```"
+    header = f"{emoji} **{title} ({len(items)})**```{tickers_csv}```"
     post({"content": header})
 
     # Chunk cards safely under Discord's 2000-char limit
