@@ -95,26 +95,25 @@ TICKERS = [
 "PSN", "PSX", "PTC", "PTEN", "PWR", "PYPL", "QCOM", "QDEL", "QGEN", "QRVO",
 "QS", "QSR", "R", "RACE", "RARE", "RBA", "RBC", "RBLX", "RCL", "RDDT",
 "RDN", "REG", "REGN", "REXR", "RF", "RGA", "RGEN", "RH", "RHI", "RHP",
-"RIG", "RIVN", "RJF", "RK", "RL", "RLI", "RMD", "RNG", "RNR", "ROIV",
-"ROK", "ROKU", "ROL", "ROP", "ROST", "RPM", "RRC", "RRX", "RS", "RSG",
-"RTX", "RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC", "SAM", "SARO", "SBAC",
-"SBUX", "SCCO", "SCHL", "SCHW", "SCI", "SEB", "SEE", "SEIC", "SF", "SFM",
-"SGI", "SHC", "SHEL", "SHW", "SIRI", "SITE", "SJM", "SKX", "SLB", "SLG",
-"SLGN", "SLM", "SM", "SMCI", "SMG", "SNA", "SNDR", "SNOW", "SNPS", "SNV",
-"SNX", "SO", "SOFI", "SON", "SPCX", "SPG", "SPGI", "SPOT", "SPR", "SPSC",
-"SR", "SRC", "SRPT", "SSB", "SSD", "SSNC", "ST", "STAG", "STE", "STLA",
-"STLD", "STM", "STT", "STWD", "STX", "STZ", "SUI", "SUN", "SW", "SWK",
-"SWKS", "SYF", "SYK", "SYY", "T", "TAP", "TDC", "TDG", "TDY", "TEAM",
-"TECH", "TEL", "TEM", "TER", "TFC", "TFX", "TGT", "THC", "THG", "THO",
-"TIGO", "TKO", "TKR", "TLN", "TMHC", "TMO", "TMUS", "TNL", "TOST", "TPG",
-"TPL", "TPR", "TPX", "TREX", "TRGP", "TRMB", "TRN", "TRNO", "TROW", "TRU",
-"TRV", "TSCO", "TSLA", "TSN", "TT", "TTD", "TTEK", "TTWO", "TW", "TWLO",
-"TXN", "TXRH", "TXT", "TYL", "U", "UAL", "UBER", "UDR", "UE", "UHAL",
-"UHAL.B", "UHS", "UI", "UL", "ULTA", "UNH", "UNM", "UNP", "UPS", "URI",
-"USB", "USFD", "UTHR", "V", "VAC", "VAL", "VEEV", "VFC", "VICI", "VIK",
-"VIRT", "VLO", "VMC", "VMI", "VNO", "VNOM", "VNT", "VOYA", "VRSK", "VRSN",
-"VRT", "VRTX", "VSCO", "VST", "VTR", "VTRS", "VVV", "VZ", "W", "WAB",
-"WAL", "WAT", "WBA", "WBD", "WBS", "WCC", "WCN", "WDAY", "WDC", "WEC",
+"RIG", "RIVN", "RJF", "RL", "RLI", "RMD", "RNG", "RNR", "ROIV", "ROK",
+"ROKU", "ROL", "ROP", "ROST", "RPM", "RRC", "RRX", "RS", "RSG", "RTX",
+"RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC", "SAM", "SARO", "SBAC", "SBUX",
+"SCCO", "SCHL", "SCHW", "SCI", "SEB", "SEIC", "SF", "SFM", "SGI", "SHC",
+"SHEL", "SHW", "SIRI", "SITE", "SJM", "SLB", "SLG", "SLGN", "SLM", "SM",
+"SMCI", "SMG", "SNA", "SNDR", "SNOW", "SNPS", "SNX", "SO", "SOFI", "SON",
+"SPCX", "SPG", "SPGI", "SPOT", "SPSC", "SR", "SRPT", "SSB", "SSD", "SSNC",
+"ST", "STAG", "STE", "STLA", "STLD", "STM", "STT", "STWD", "STX", "STZ",
+"SUI", "SUN", "SW", "SWK", "SWKS", "SYF", "SYK", "SYY", "T", "TAP",
+"TDC", "TDG", "TDY", "TEAM", "TECH", "TEL", "TEM", "TER", "TFC", "TFX",
+"TGT", "THC", "THG", "THO", "TIGO", "TKO", "TKR", "TLN", "TMO", "TMUS",
+"TNL", "TOST", "TPG", "TPL", "TPR", "TREX", "TRGP", "TRMB", "TRN", "TRNO",
+"TROW", "TRU", "TRV", "TSCO", "TSLA", "TSN", "TT", "TTD", "TTEK", "TTWO",
+"TW", "TWLO", "TXN", "TXRH", "TXT", "TYL", "U", "UAL", "UBER", "UDR",
+"UE", "UHAL", "UHAL.B", "UHS", "UI", "UL", "ULTA", "UNH", "UNM", "UNP",
+"UPS", "URI", "USB", "USFD", "UTHR", "V", "VAC", "VAL", "VEEV", "VFC",
+"VICI", "VIK", "VIRT", "VLO", "VMC", "VMI", "VNO", "VNOM", "VNT", "VOYA",
+"VRSK", "VRSN", "VRT", "VRTX", "VST", "VTR", "VTRS", "VVV", "VZ", "W",
+"WAB", "WAL", "WAT", "WBD", "WBS", "WCC", "WCN", "WDAY", "WDC", "WEC",
 "WELL", "WEN", "WERN", "WEX", "WFC", "WFG", "WFRD", "WH", "WHR", "WING",
 "WK", "WLK", "WM", "WMB", "WMS", "WMT", "WOLF", "WOOF", "WPC", "WRB",
 "WSC", "WSM", "WSO", "WST", "WTFC", "WTM", "WTRG", "WTS", "WTW", "WU",
@@ -123,10 +122,13 @@ TICKERS = [
 ]
 
 MIN_PRICE, MAX_PRICE = 5, 2000
-VOL_MULT = 1.2        # volume >= 1.2x 20-day average
-WICK_RATIO = 0.6      # wick >= 60% of candle range
-CLOSE_STRENGTH = 0.65 # Bull close in top 35% of range; Bear close in bottom 35%
-SMA_PERIOD = 50       # Trend filter: 50-day moving average
+MIN_MCAP = 4_000_000_000  # 4 מיליארד דולר
+VOL_MULT = 1.2            # volume >= 1.2x 20-day average
+WICK_RATIO = 0.6          # wick >= 60% of candle range
+CLOSE_STRENGTH = 0.65     # Bull close in top 35% of range; Bear close in bottom 35%
+EMA_PERIOD = 50           # Trend filter: 50-day EMA
+SMA_LONG_PERIOD = 150     # Structural trend reference: 150-day SMA
+NL = chr(10)
 
 try:
     TZ = ZoneInfo("Asia/Jerusalem")
@@ -135,10 +137,9 @@ except Exception:
 
 BULL = ["2D In-Conflict", "Hammer"]
 BEAR = ["2U In-Conflict", "Shooting Star"]
-OUTSIDE = ["3 Green", "3 Red"]
 
 
-# ---- Strat logic ------------------------------------------------------------
+# ---- Strat & Technical Indicators -------------------------------------------
 def strat_type(cur, prev):
     if cur.High > prev.High and cur.Low < prev.Low:
         return "3"
@@ -180,6 +181,157 @@ def ftfc(df):
     return colors.pop() if len(colors) == 1 else 0
 
 
+def calc_technicals(df):
+    """Calculates ATR(14), RSI(14), CCI(20), SMA(150), and multi-factor profit plan."""
+    close = df["Close"]
+    high = df["High"]
+    low = df["Low"]
+    cur_close = float(close.iloc[-1])
+    cur_high = float(high.iloc[-1])
+    cur_low = float(low.iloc[-1])
+
+    # ATR (14) & ATR %
+    try:
+        prev_close = close.shift(1)
+        tr = pd.concat([
+            high - low,
+            (high - prev_close).abs(),
+            (low - prev_close).abs()
+        ], axis=1).max(axis=1)
+        atr_val = float(tr.rolling(14).mean().iloc[-1])
+        atr_pct = (atr_val / cur_close) * 100 if cur_close > 0 else None
+    except Exception:
+        atr_val, atr_pct = None, None
+
+    # RSI (14)
+    try:
+        delta = close.diff()
+        up = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+        dn = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+        rs = up / dn
+        rsi_val = float((100 - (100 / (1 + rs))).iloc[-1])
+    except Exception:
+        rsi_val = None
+
+    # CCI (20)
+    try:
+        tp = (high + low + close) / 3.0
+        sma_tp = tp.rolling(20).mean()
+        mad_tp = tp.rolling(20).apply(lambda x: abs(x - x.mean()).mean(), raw=True)
+        cci_val = float(((tp - sma_tp) / (0.015 * mad_tp)).iloc[-1])
+    except Exception:
+        cci_val = None
+
+    # SMA (150)
+    try:
+        if len(df) >= SMA_LONG_PERIOD:
+            sma150 = float(close.iloc[-SMA_LONG_PERIOD:].mean())
+            above_150 = cur_close > sma150
+        else:
+            sma150, above_150 = None, None
+    except Exception:
+        sma150, above_150 = None, None
+
+    # Recent 20-day structural swing levels (excluding today)
+    try:
+        swing_hi_20 = float(high.iloc[-21:-1].max())
+        swing_lo_20 = float(low.iloc[-21:-1].min())
+    except Exception:
+        swing_hi_20, swing_lo_20 = None, None
+
+    return {
+        "hi": cur_high,
+        "lo": cur_low,
+        "close": cur_close,
+        "atr": atr_val,
+        "atr_pct": atr_pct,
+        "rsi": rsi_val,
+        "cci": cci_val,
+        "sma150": sma150,
+        "above_150": above_150,
+        "swing_hi_20": swing_hi_20,
+        "swing_lo_20": swing_lo_20,
+    }
+
+
+def check_mcap_4b(ticker):
+    """Returns (passes_filter, mcap_value, failed_lookup)."""
+    try:
+        info = yf.Ticker(ticker.replace(".", "-")).fast_info
+        mcap = getattr(info, "market_cap", None)
+        if mcap is None or float(mcap) <= 0:
+            return False, None, True
+        val = float(mcap)
+        return (val >= MIN_MCAP), val, False
+    except Exception:
+        return False, None, True
+
+
+def build_profit_guidance(tech, is_bull):
+    """Multi-factor take-profit guidance (ATR, R:R, 20D swing resistance/support, RSI/CCI momentum)."""
+    hi, lo = tech["hi"], tech["lo"]
+    atr = tech["atr"]
+    rsi = tech["rsi"]
+    cci = tech["cci"]
+    risk = max(hi - lo, 0.01)
+
+    if is_bull:
+        trig = hi
+        stop = lo
+        t1_rr = trig + 1.5 * risk
+        t2_rr = trig + 2.5 * risk
+        sw_hi = tech["swing_hi_20"]
+
+        notes = []
+        # Structural resistance check
+        if sw_hi and sw_hi > trig * 1.005:
+            dist_sw = ((sw_hi - trig) / trig) * 100
+            if dist_sw < 2.5:
+                notes.append(f"התנגדות קרובה ב-`{sw_hi:.2f}` (+{dist_sw:.1f}%) — שקול מימוש חלקי ראשון שם")
+            else:
+                notes.append(f"יעד מבני ראשון בשיא 20 יום `{sw_hi:.2f}` (+{dist_sw:.1f}%), יעד המשך ב-`{t2_rr:.2f}` (2.5R)")
+        else:
+            notes.append(f"אין התנגדות קרובה ב-20 יום — מימוש חלקי ב-`{t1_rr:.2f}` (1.5R) והובלת סטופ לעבר `{t2_rr:.2f}` (2.5R)")
+
+        # ATR volatility & RSI/CCI momentum context
+        if atr:
+            atr_target = trig + 1.5 * atr
+            notes.append(f"טווח ATR יומי `{atr:.2f}$` (יעד תנודתיות סביר: `{atr_target:.2f}`)")
+        if rsi is not None and rsi >= 68:
+            notes.append("RSI גבוה — מומלץ לממש חלקית מהר ולא להמתין ליעד רחוק")
+        elif cci is not None and cci > 100:
+            notes.append("מומנטום CCI חזק (>100) — תומך בהשארת חלק מהפוזיציה לרצה")
+
+        return f"Trig > `{trig:.2f}` | Stop < `{stop:.2f}` (סיכון `{risk:.2f}$`)", " · ".join(notes)
+
+    else:
+        trig = lo
+        stop = hi
+        t1_rr = max(trig - 1.5 * risk, 0.01)
+        t2_rr = max(trig - 2.5 * risk, 0.01)
+        sw_lo = tech["swing_lo_20"]
+
+        notes = []
+        if sw_lo and sw_lo < trig * 0.995:
+            dist_sw = ((trig - sw_lo) / trig) * 100
+            if dist_sw < 2.5:
+                notes.append(f"תמיכה קרובה ב-`{sw_lo:.2f}` (-{dist_sw:.1f}%) — שקול כיסוי חלקי ראשון שם")
+            else:
+                notes.append(f"יעד מבני ראשון בשפל 20 יום `{sw_lo:.2f}` (-{dist_sw:.1f}%), יעד המשך ב-`{t2_rr:.2f}` (2.5R)")
+        else:
+            notes.append(f"אין תמיכה קרובה ב-20 יום — כיסוי חלקי ב-`{t1_rr:.2f}` (1.5R) והובלת סטופ לעבר `{t2_rr:.2f}` (2.5R)")
+
+        if atr:
+            atr_target = max(trig - 1.5 * atr, 0.01)
+            notes.append(f"טווח ATR יומי `{atr:.2f}$` (יעד תנודתיות סביר: `{atr_target:.2f}`)")
+        if rsi is not None and rsi <= 32:
+            notes.append("RSI נמוך מאוד — מומלץ לממש חלקית מהר מחשש לקפיצת תיקון")
+        elif cci is not None and cci < -100:
+            notes.append("מומנטום שלילי חזק (CCI <-100) — תומך בהמשך ירידה")
+
+        return f"Trig < `{trig:.2f}` | Stop > `{stop:.2f}` (סיכון `{risk:.2f}$`)", " · ".join(notes)
+
+
 # ---- scan -------------------------------------------------------------------
 def download(tickers, chunk=100):
     frames = []
@@ -192,8 +344,8 @@ def download(tickers, chunk=100):
 
 def scan(tickers):
     data = download(tickers)
-    res = {k: [] for k in BULL + BEAR + OUTSIDE}
-    levels = {}  # stores (High, Low) for trigger/stop calculation
+    res = {k: [] for k in BULL + BEAR}
+    tech_map = {}
     scanned = ftfc_up = ftfc_down = 0
 
     for t in tickers:
@@ -201,13 +353,13 @@ def scan(tickers):
             df = data[t.replace(".", "-")].dropna()
         except KeyError:
             continue
-        if len(df) < SMA_PERIOD + 5:
+        if len(df) < EMA_PERIOD + 5:
             continue
         scanned += 1
 
         cur, prev = df.iloc[-1], df.iloc[-2]
         avg_vol = df.Volume.iloc[-21:-1].mean()
-        sma50 = df.Close.ewm(span=SMA_PERIOD, adjust=False).mean().iloc[-1]
+        ema50 = df.Close.ewm(span=EMA_PERIOD, adjust=False).mean().iloc[-1]
 
         if not (MIN_PRICE <= cur.Close <= MAX_PRICE) or cur.Volume < VOL_MULT * avg_vol:
             continue
@@ -219,40 +371,57 @@ def scan(tickers):
         kind, col, wp = strat_type(cur, prev), color(cur), wick_pattern(cur)
         c_pos = close_position(cur)
 
-        # ---- BULL FILTERS: FTFC Green + Above SMA50 + Strong Upper Close ----
-        is_bull_trend = (f == 1) and (cur.Close > sma50) and (c_pos >= CLOSE_STRENGTH)
+        # ---- BULL FILTERS: FTFC Green + Above EMA50 + Strong Upper Close ----
+        is_bull_trend = (f == 1) and (cur.Close > ema50) and (c_pos >= CLOSE_STRENGTH)
         if is_bull_trend:
+            matched = False
             if kind == "2D" and col > 0:
                 res["2D In-Conflict"].append(t)
-                levels[t] = (cur.High, cur.Low)
+                matched = True
             if wp == "Hammer" and col >= 0:
                 res["Hammer"].append(t)
-                levels[t] = (cur.High, cur.Low)
-            if kind == "3" and col > 0:
-                res["3 Green"].append(t)
-                levels[t] = (cur.High, cur.Low)
+                matched = True
+            if matched:
+                tech_map[t] = calc_technicals(df)
 
-        # ---- BEAR FILTERS: FTFC Red + Below SMA50 + Strong Lower Close ------
-        is_bear_trend = (f == -1) and (cur.Close < sma50) and (c_pos <= (1 - CLOSE_STRENGTH))
+        # ---- BEAR FILTERS: FTFC Red + Below EMA50 + Strong Lower Close ------
+        is_bear_trend = (f == -1) and (cur.Close < ema50) and (c_pos <= (1 - CLOSE_STRENGTH))
         if is_bear_trend:
+            matched = False
             if kind == "2U" and col < 0:
                 res["2U In-Conflict"].append(t)
-                levels[t] = (cur.High, cur.Low)
+                matched = True
             if wp == "Shooting Star" and col <= 0:
                 res["Shooting Star"].append(t)
-                levels[t] = (cur.High, cur.Low)
-            if kind == "3" and col < 0:
-                res["3 Red"].append(t)
-                levels[t] = (cur.High, cur.Low)
+                matched = True
+            if matched:
+                tech_map[t] = calc_technicals(df)
 
-    return res, levels, scanned, ftfc_up + ftfc_down
+    # Filter ONLY matched candidates by Market Cap >= $4B (keep failed lookups for manual check)
+    all_matched = sorted({t for k in res for t in res[k]})
+    mcap_map = {}
+    unverified_mcap = set()
+
+    for t in all_matched:
+        ok, mcap_val, failed = check_mcap_4b(t)
+        if failed:
+            unverified_mcap.add(t)
+            mcap_map[t] = None
+        elif ok:
+            mcap_map[t] = mcap_val
+
+    allowed = set(mcap_map.keys())
+    for k in res:
+        res[k] = [t for t in res[k] if t in allowed]
+
+    return res, tech_map, mcap_map, unverified_mcap, scanned, ftfc_up + ftfc_down
 
 
 # ---- Discord ----------------------------------------------------------------
 def post(payload):
     payload["username"] = "Daily Scanner"
     if os.environ.get("DRY_RUN"):
-        print(json.dumps(payload, ensure_ascii=True, indent=1))
+        print(json.dumps(payload, ensure_ascii=False, indent=1))
         return
     while True:
         r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
@@ -263,55 +432,109 @@ def post(payload):
         return
 
 
-def block(emoji, title, names, res, levels, is_bull=True, per_msg=250):
+def format_mcap_short(val):
+    if val is None:
+        return "⚠️ לא אומת שווי שוק"
+    if val >= 1e12:
+        return f"${val / 1e12:.2f}T"
+    return f"${val / 1e9:.1f}B"
+
+
+def format_ticker_card(t, tech, mcap_val, is_bull):
+    mcap_str = format_mcap_short(mcap_val)
+    missing_fields = []
+
+    if tech["atr"] is not None and tech["atr_pct"] is not None:
+        atr_str = f"`{tech['atr']:.2f}$` (`{tech['atr_pct']:.1f}%`)"
+    else:
+        atr_str = "`N/A`"
+        missing_fields.append("ATR")
+
+    if tech["rsi"] is not None:
+        rsi_str = f"`{tech['rsi']:.1f}`"
+    else:
+        rsi_str = "`N/A`"
+        missing_fields.append("RSI")
+
+    if tech["cci"] is not None:
+        cci_str = f"`{tech['cci']:.0f}`"
+    else:
+        cci_str = "`N/A`"
+        missing_fields.append("CCI")
+
+    if tech["above_150"] is True:
+        sma150_str = f"✅ מעל 150SMA (`{tech['sma150']:.2f}`)"
+    elif tech["above_150"] is False:
+        sma150_str = f"❌ מתחת ל-150SMA (`{tech['sma150']:.2f}`)"
+    else:
+        sma150_str = "⚠️ 150SMA חסר"
+        missing_fields.append("150SMA")
+
+    trig_stop_str, tp_guidance = build_profit_guidance(tech, is_bull)
+
+    warn_tag = ""
+    if missing_fields or mcap_val is None:
+        warn_items = ([] if mcap_val is not None else ["MCap"]) + missing_fields
+        warn_tag = f" | ⚠️ **לבדיקה ידנית (חסר: {', '.join(warn_items)})**"
+
+    line1 = f"• **{t}** ({mcap_str}) | {trig_stop_str}{warn_tag}"
+    line2 = f"  📊 ATR: {atr_str} · RSI: {rsi_str} · CCI: {cci_str} · {sma150_str}"
+    line3 = f"  🎯 **תוכנית מימוש (TP):** {tp_guidance}"
+    return f"{line1}{NL}{line2}{NL}{line3}"
+
+
+def send_group_messages(emoji, title, names, res, tech_map, mcap_map, is_bull=True):
     uniq = sorted({t for n in names for t in res[n]})
     if not uniq:
-        return []
+        return
     parts = " · ".join(f"{n} {len(res[n])}" for n in names if res[n])
-    msgs = []
-    for i in range(0, len(uniq), per_msg):
-        head = f"{emoji} **{title} ({len(uniq)})** · {parts}" if i == 0 else ""
-        # TradingView watchlist copy-paste block
-        tv_list = f"```{','.join(uniq[i:i + per_msg])}```"
-        # Entry Trigger & Stop levels breakdown
-        lines = []
-        for t in uniq[i:i + per_msg][:25]:  # limit detailed lines to avoid Discord char cap
-            hi, lo = levels[t]
-            if is_bull:
-                lines.append(f"• **{t}**: Trigger > `{hi:.2f}` | Stop < `{lo:.2f}`")
-            else:
-                lines.append(f"• **{t}**: Trigger < `{lo:.2f}` | Stop > `{hi:.2f}`")
-        details = "".join(lines)
-        msgs.append(f"{head}{tv_list}{details}")
-    return msgs
+    head = f"{emoji} **{title} ({len(uniq)})** · {parts}"
+    tv_list = f"```{','.join(uniq)}```"
+    post({"content": f"{head}{NL}{tv_list}"})
+
+    # Send detailed cards in chunks to stay safely below Discord's 2000-char limit
+    chunk_lines = []
+    curr_len = 0
+    for t in uniq:
+        card = format_ticker_card(t, tech_map[t], mcap_map.get(t), is_bull)
+        if curr_len + len(card) + 2 > 1850 and chunk_lines:
+            post({"content": NL.join(chunk_lines)})
+            chunk_lines = []
+            curr_len = 0
+        chunk_lines.append(card)
+        curr_len += len(card) + 2
+
+    if chunk_lines:
+        post({"content": NL.join(chunk_lines)})
 
 
 def main():
-    res, levels, scanned, aligned = scan(TICKERS)
+    res, tech_map, mcap_map, unverified_mcap, scanned, aligned = scan(TICKERS)
     bull = {t for n in BULL for t in res[n]}
     bear = {t for n in BEAR for t in res[n]}
-    out = {t for n in OUTSIDE for t in res[n]}
     now = dt.datetime.now(TZ)
 
+    desc_lines = [
+        f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}",
+        "",
+        "📊 **Scan Summary:**",
+        f"Scanned: {scanned} | Qualified (>= $4B): {len(bull | bear)}",
+        f"🟢 BULL: {len(bull)} 🔴 BEAR: {len(bear)}",
+        "Filters: FTFC Aligned + >50 EMA + Top/Bottom 35% Close + MCap >= $4B (No 3-Bars)",
+    ]
+    if unverified_mcap:
+        desc_lines.append(f"⚠️ לבדיקה ידנית (לא אומת MCap): {', '.join(sorted(unverified_mcap))}")
+
     embed = {
-        "title": "📊 Daily Combo Scanner (Filtered)",
-        "description": (
-            f"📅 {now:%d-%m-%Y} ⏰ {now:%H:%M}"
-            f"📊 **Scan Summary:**"
-            f"Scanned: {scanned} | High-Prob Signals: {len(bull | bear | out)}"
-            f"🟢 BULL: {len(bull)} 🔴 BEAR: {len(bear)}"
-            f"Filters: FTFC Aligned + SMA50 + Top/Bottom 35% Close"
-        ),
+        "title": "📊 Daily Combo Scanner (Pro $4B+)",
+        "description": NL.join(desc_lines),
         "color": 0x4A7BD0,
-        "footer": {"text": "Strat Ninja • Pro Filter"},
+        "footer": {"text": "Strat Ninja • Pro Filter ($4B+)"},
     }
     post({"embeds": [embed]})
 
-    for text in (block("🟢", "BULL Daily", BULL, res, levels, is_bull=True)
-                 + block("🔴", "BEAR Daily", BEAR, res, levels, is_bull=False)
-                 + block("⚡", "3 Green", ["3 Green"], res, levels, is_bull=True)
-                 + block("⚡", "3 Red", ["3 Red"], res, levels, is_bull=False)):
-        post({"content": text})
+    send_group_messages("🟢", "BULL Daily", BULL, res, tech_map, mcap_map, is_bull=True)
+    send_group_messages("🔴", "BEAR Daily", BEAR, res, tech_map, mcap_map, is_bull=False)
 
 
 if __name__ == "__main__":
