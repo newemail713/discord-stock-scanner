@@ -1,31 +1,23 @@
 #!/usr/bin/env python3
-"""StratNinja_BollingerBands - Bollinger Band reversion scan (Pro Filtered) -> Discord webhook.
+"""StratNinja_BollingerBands (Pro Filtered) - Bollinger Band reversion scan -> Discord webhook.
 
-Bands: BB(20, 2) on Daily and Weekly bars (two separate blocks, Daily first).
-Target of every signal: rebound to the SMA20.
-  LONG  = price pierced the LOWER band      SHORT = price pierced the UPPER band
-Strength tiers (each stock lands in exactly one):
-  Watch         - the candle touched the band but closed back inside (touch only)
-  Fire          - the candle CLOSED outside the band
-  Squeeze+Fire  - a Fire that came out of a squeeze (band width in its lowest
-                  SQUEEZE_PCTL % of the last SQUEEZE_WINDOW bars within the last SQUEEZE_BARS bars)
+Upgrades included:
+1. Both LONG & SHORT across Daily and Weekly timeframes.
+2. Market Cap filter (>= $4B) checked ONLY on candidates, with manual review fallback.
+3. Sector Concentration Guard: alerts when 5+ stocks in the same sector cluster on BB extremes.
+4. Hard Entry Trigger (> High for Long, < Low for Short) & Stop levels.
+5. Full Technical Trade Card per ticker: ATR(14), RSI(14), CCI(20), 150 SMA status,
+   and Dynamic Tiered Take-Profit Guidance (1.5R / 10 EMA + SMA20 mean reversion target).
 
-Upgrades:
-  - Price filter: MIN_PRICE = 2, MAX_PRICE = 2000
-  - RSI(14) extreme filter: <= 30 for LONG, >= 70 for SHORT
-  - Band-walk protection: at least one of the prior 2 bars closed inside the bands
-  - Trend tag (SMA200 Daily / SMA50 Weekly) + Reversal/Bounce bar confirmation
-  - Detailed target & % gain to SMA20 breakdown in Discord
-
-pip install yfinance pandas numpy requests
-1. Paste your webhook URL into WEBHOOK_URL below (keep it secret).
-2. python bollinger_sniper.py
+pip install yfinance pandas numpy requests tzdata
+1. python bollinger_sniper.py
    Test without sending (Windows cmd):  set DRY_RUN=1  &&  python bollinger_sniper.py
 """
 import datetime as dt
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -36,30 +28,50 @@ import yfinance as yf
 # ---- settings ---------------------------------------------------------------
 WEBHOOK_URL = "https://discord.com/api/webhooks/1570179044157296770/_IwN3ti23X9U0TpqRcewaYATw8y4kYxoWIJyv3tPlgivDFf5zlXsTtKxmkPfNPamIHwl"
 BOT_NAME = "StratNinja_BollingerBands"
-MIN_PRICE, MAX_PRICE = 2, 2000
-TIMEFRAMES = ["Daily", "Weekly"]        # sent one after the other, in this order
+MIN_PRICE, MAX_PRICE = 5, 2000
+MIN_MCAP = 4_000_000_000
+TIMEFRAMES = ["Daily", "Weekly"]
 RESAMPLE = {"Daily": None, "Weekly": "W-FRI"}
 TF_ICON = {"Daily": "📅", "Weekly": "🗓️"}
 BB_LEN, BB_MULT = 20, 2
 RSI_LEN = 14
 RSI_OVERSOLD, RSI_OVERBOUGHT = 30, 70
-SQUEEZE_WINDOW = {"Daily": 126, "Weekly": 52}   # ~6 months of daily / ~1 year of weekly bars
-SQUEEZE_BARS = 5                        # squeeze counts if it happened within the last 5 bars
+SQUEEZE_WINDOW = {"Daily": 126, "Weekly": 52}
+SQUEEZE_BARS = 5
 SQUEEZE_PCTL = 20
-MAX_DETAIL_ROWS = 20
+SECTOR_CROWD_ALERT = 5
+CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sectors_cache.json")
+SEP = chr(10)
+
 try:
     TZ = ZoneInfo("Asia/Jerusalem")
-except Exception:  # Windows without tzdata -> use the PC clock
+except Exception:
     TZ = None
 
-TIERS = [  # (tier, emoji, heading)
+SECTOR_HE = {
+    "Basic Materials": "חומרים",
+    "Communication Services": "טלקומוניקציה",
+    "Consumer Cyclical": "צריכה מחזורית",
+    "Consumer Defensive": "צריכה בסיסית",
+    "Energy": "אנרגיה",
+    "Financial Services": "שירותים פיננסים",
+    "Healthcare": "בריאות",
+    "Industrials": "תעשייה",
+    "Real Estate": "נדלן",
+    "Technology": "טכנולוגיה",
+    "Utilities": "תשתיות",
+    "Unknown": "לא ידוע",
+}
+
+TIERS = [
     ("Squeeze+Fire", "💎", "BB Squeeze+Fire"),
     ("Fire", "🔥", "Fire"),
     ("Watch", "👀", "Watch"),
 ]
-SIDES = {  # side -> (dot, embed colour, hebrew explanation)
-    "LONG": ("🟢", 0x57F287, f"📈 **לונג** = נגיעה/שבירת BB תחתון + RSI ≤ {RSI_OVERSOLD} → Target: ריבאונד SMA20"),
-    "SHORT": ("🔴", 0xED4245, f"📉 **שורט** = נגיעה/פריצת BB עליון + RSI ≥ {RSI_OVERBOUGHT} → Target: ריבאונד SMA20"),
+
+SIDES = {
+    "LONG": ("🟢", 0x57F287, "📈 **לונג** = נגיעה/שבירת BB תחתון + RSI <= 30 -> יעד: חזרה ל-SMA20"),
+    "SHORT": ("🔴", 0xED4245, "📉 **שורט** = נגיעה/פריצת BB עליון + RSI >= 70 -> יעד: חזרה ל-SMA20"),
 }
 
 TICKERS = [
@@ -166,33 +178,29 @@ TICKERS = [
 ]
 
 
-# ---- data -------------------------------------------------------------------
+# ---- data & indicators ------------------------------------------------------
 def yahoo(t):
-    """Yahoo writes class shares with a dash (BRK-B); TradingView with a dot (BRK.B)."""
     return t.replace(".", "-")
 
 
 def download(tickers, interval, period, chunk=100):
-    """Downloads in chunks so Yahoo doesn't throttle one huge request."""
     frames = []
     for i in range(0, len(tickers), chunk):
         part = [yahoo(t) for t in tickers[i:i + chunk]]
         if len(part) == 1:
-            part.append("SPY")  # keeps the multi-ticker column layout
+            part.append("SPY")
         frames.append(yf.download(part, period=period, interval=interval, group_by="ticker",
                                   auto_adjust=False, progress=False, threads=True))
     return pd.concat(frames, axis=1)
 
 
 def get(data, sym):
-    """One ticker's OHLCV table, or None if Yahoo returned nothing for it."""
     try:
         return data[sym].dropna()
     except KeyError:
         return None
 
 
-# ---- indicators & signal ----------------------------------------------------
 def calc_rsi(close, n=RSI_LEN):
     delta = close.diff()
     up = delta.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
@@ -201,8 +209,82 @@ def calc_rsi(close, n=RSI_LEN):
     return 100 - (100 / (1 + rs))
 
 
+def calc_extra_indicators(bars):
+    close = bars["Close"]
+    high = bars["High"]
+    low = bars["Low"]
+
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        (high - low),
+        (high - prev_close).abs(),
+        (low - prev_close).abs(),
+    ], axis=1).max(axis=1)
+    atr14 = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+
+    tp = (high + low + close) / 3.0
+    sma_tp = tp.rolling(20).mean()
+    mad_tp = tp.rolling(20).apply(lambda x: np.abs(x - x.mean()).mean(), raw=True)
+    cci20 = float(((tp - sma_tp) / (0.015 * mad_tp.replace(0, np.nan))).iloc[-1])
+
+    ema10 = float(close.ewm(span=10, adjust=False).mean().iloc[-1])
+    sma150 = float(close.rolling(150).mean().iloc[-1]) if len(close) >= 150 else None
+
+    return {
+        "atr": atr14,
+        "cci": cci20,
+        "ema10": ema10,
+        "sma150": sma150,
+    }
+
+
+def load_sector_cache():
+    try:
+        with open(CACHE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def fetch_mcap_and_sector(tickers, cache):
+    results = {}
+    cache_updated = False
+
+    def worker(t):
+        mcap = None
+        sec = cache.get(t)
+        try:
+            tk = yf.Ticker(yahoo(t))
+            fi = getattr(tk, "fast_info", None)
+            if fi:
+                mcap = fi.get("marketCap") or fi.get("market_cap")
+            if not mcap or not sec:
+                info = tk.info or {}
+                if not mcap:
+                    mcap = info.get("marketCap")
+                if not sec:
+                    sec = info.get("sector")
+        except Exception:
+            pass
+        return t, mcap, sec
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for t, mcap, sec in ex.map(worker, tickers):
+            results[t] = (mcap, sec or "Unknown")
+            if sec and t not in cache:
+                cache[t] = sec
+                cache_updated = True
+
+    if cache_updated:
+        try:
+            with open(CACHE, "w", encoding="utf-8") as f:
+                json.dump(cache, f)
+        except Exception:
+            pass
+    return results
+
+
 def is_reversal_bar(bars, side):
-    """Checks for rejection wick or reversal close on the latest bar."""
     cur, prev = bars.iloc[-1], bars.iloc[-2]
     rng = float(cur.High - cur.Low)
     if rng <= 0:
@@ -213,19 +295,51 @@ def is_reversal_bar(bars, side):
 
     if side == "LONG":
         return (cur.Close > cur.Open and c_pos >= 0.5) or (lower_wick >= 0.45) or (cur.Close > prev.Close)
+    return (cur.Close < cur.Open and c_pos <= 0.5) or (upper_wick >= 0.45) or (cur.Close < prev.Close)
+
+
+def dynamic_tp_guidance(x):
+    side = x["side"]
+    trig = x["trig"]
+    stop = x["stop"]
+    sma20 = x["sma20"]
+    ema10 = x["ema10"]
+    atr = x["atr"]
+    cci = x["cci"]
+    risk = abs(trig - stop)
+
+    notes = []
+    if side == "LONG":
+        tp1 = max(ema10, trig + 1.2 * risk) if ema10 > trig else (trig + 1.5 * risk)
+        if sma20 > tp1 * 1.015:
+            notes.append(f"יעד 1 (EMA10/1.5R): `${tp1:.2f}` | יעד 2 (SMA20): `${sma20:.2f}` (`{x['target_pct']:+.1f}%`)")
+        else:
+            notes.append(f"יעד ראשי (SMA20): `${sma20:.2f}` (`{x['target_pct']:+.1f}%`)")
+        if pd.notna(cci) and cci < -150:
+            notes.append(f"קיצון CCI ({cci:.0f}) -> פוטנציאל קפיצה חדה ל-EMA10")
     else:
-        return (cur.Close < cur.Open and c_pos <= 0.5) or (upper_wick >= 0.45) or (cur.Close < prev.Close)
+        tp1 = min(ema10, trig - 1.2 * risk) if ema10 < trig else (trig - 1.5 * risk)
+        if sma20 < tp1 * 0.985:
+            notes.append(f"יעד 1 (EMA10/1.5R): `${tp1:.2f}` | יעד 2 (SMA20): `${sma20:.2f}` (`{x['target_pct']:+.1f}%`)")
+        else:
+            notes.append(f"יעד ראשי (SMA20): `${sma20:.2f}` (`{x['target_pct']:+.1f}%`)")
+        if pd.notna(cci) and cci > 150:
+            notes.append(f"קיצון CCI ({cci:.0f}) -> פוטנציאל מימוש חד ל-EMA10")
+
+    if pd.notna(atr) and atr > 0:
+        notes.append(f"ATR: `${atr:.2f}`")
+    return " · ".join(notes)
 
 
+# ---- classification & scan --------------------------------------------------
 def classify(bars, window, tf):
-    """Returns dict of signal metrics for the last bar, or None."""
     close = bars.Close
     c = float(close.iloc[-1])
     if not (MIN_PRICE <= c <= MAX_PRICE):
         return None
 
     sma = close.rolling(BB_LEN).mean()
-    sd = close.rolling(BB_LEN).std(ddof=0)       # population std, like TradingView
+    sd = close.rolling(BB_LEN).std(ddof=0)
     upper, lower = sma + BB_MULT * sd, sma - BB_MULT * sd
     rsi_series = calc_rsi(close)
 
@@ -245,13 +359,11 @@ def classify(bars, window, tf):
     else:
         return None
 
-    # RSI extreme filter
     if side == "LONG" and rsi_val > RSI_OVERSOLD:
         return None
     if side == "SHORT" and rsi_val < RSI_OVERBOUGHT:
         return None
 
-    # Band-walk protection: at least one of the prior 2 bars must have closed inside the bands
     c1, c2 = float(close.iloc[-2]), float(close.iloc[-3])
     d1, d2 = float(lower.iloc[-2]), float(lower.iloc[-3])
     u1, u2 = float(upper.iloc[-2]), float(upper.iloc[-3])
@@ -261,12 +373,11 @@ def classify(bars, window, tf):
         return None
 
     tier = "Watch"
-    if (c < d) if side == "LONG" else (c > u):   # closed outside the band
+    if (c < d) if side == "LONG" else (c > u):
         width = ((upper - lower) / sma).dropna().values
         squeezed = width[-SQUEEZE_BARS:].min() <= np.percentile(width[-window:], SQUEEZE_PCTL)
         tier = "Squeeze+Fire" if squeezed else "Fire"
 
-    # Trend filter alignment (SMA200 on Daily, SMA50 on Weekly)
     trend_len = 200 if tf == "Daily" else 50
     with_trend = False
     if len(close) >= trend_len:
@@ -274,25 +385,32 @@ def classify(bars, window, tf):
         with_trend = (c > trend_sma) if side == "LONG" else (c < trend_sma)
 
     rev = is_reversal_bar(bars, side)
-    target_pct = (m / c - 1) * 100
-    pct_b = (c - d) / (u - d)
+    extra = calc_extra_indicators(bars)
+    trig = h if side == "LONG" else l
+    stop = l if side == "LONG" else h
 
     return {
         "side": side,
         "tier": tier,
         "price": c,
+        "trig": trig,
+        "stop": stop,
         "sma20": m,
-        "target_pct": target_pct,
+        "target_pct": (m / c - 1) * 100,
         "rsi": rsi_val,
-        "pct_b": pct_b,
+        "pct_b": (c - d) / (u - d),
         "with_trend": with_trend,
         "rev": rev,
+        "atr": extra["atr"],
+        "cci": extra["cci"],
+        "ema10": extra["ema10"],
+        "sma150": extra["sma150"],
     }
 
 
-def scan(data, tf):
+def scan(data, tf, cache):
     rule = RESAMPLE[tf]
-    found = {s: {t: [] for t, _, _ in TIERS} for s in SIDES}
+    raw_hits = []
     scanned = 0
     for t in TICKERS:
         df = get(data, yahoo(t))
@@ -306,90 +424,160 @@ def scan(data, tf):
         sig = classify(bars, SQUEEZE_WINDOW[tf], tf)
         if sig:
             sig["t"] = t
-            found[sig["side"]][sig["tier"]].append(sig)
+            raw_hits.append(sig)
 
-    # Sort best setups first: With-Trend & Reversal bar first, then most stretched (%B)
+    found = {s: {t: [] for t, _, _ in TIERS} for s in SIDES}
+    sector_counts = {"LONG": {}, "SHORT": {}}
+
+    if not raw_hits:
+        return found, sector_counts, scanned
+
+    meta_map = fetch_mcap_and_sector(sorted({x["t"] for x in raw_hits}), cache)
+
+    for x in raw_hits:
+        mcap, sec = meta_map.get(x["t"], (None, "Unknown"))
+        if mcap is not None and mcap < MIN_MCAP:
+            continue
+        x["mcap"] = mcap
+        x["mcap_missing"] = (mcap is None)
+        x["sector"] = sec
+        found[x["side"]][x["tier"]].append(x)
+        sector_counts[x["side"]][sec] = sector_counts[x["side"]].get(sec, 0) + 1
+
     for side, tiers in found.items():
         for tier, items in tiers.items():
             items.sort(key=lambda x: (
                 not x["with_trend"],
                 not x["rev"],
-                x["pct_b"] if side == "LONG" else -x["pct_b"]
+                x["pct_b"] if side == "LONG" else -x["pct_b"],
             ))
-    return found, scanned
+    return found, sector_counts, scanned
 
 
 # ---- Discord ----------------------------------------------------------------
 def post(payload):
     payload["username"] = BOT_NAME
     if os.environ.get("DRY_RUN"):
-        try:
-            print(json.dumps(payload, ensure_ascii=False, indent=1))
-        except UnicodeEncodeError:
-            print(json.dumps(payload, ensure_ascii=True, indent=1))
+        print(json.dumps(payload, ensure_ascii=False, indent=1))
         return
-    if "PASTE_YOUR" in WEBHOOK_URL:
-        raise SystemExit("Paste your webhook URL into WEBHOOK_URL at the top of the file.")
     while True:
         r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
-        if r.status_code == 429:  # rate limited
+        if r.status_code == 429:
             time.sleep(r.json().get("retry_after", 1))
             continue
         r.raise_for_status()
         return
 
 
-def chunks(items, n=250):
-    for i in range(0, len(items), n):
-        yield items[i:i + n]
+def format_card(x, crowded_sectors):
+    side = x["side"]
+    risk = abs(x["trig"] - x["stop"])
+    risk_pct = (risk / x["trig"] * 100) if x["trig"] > 0 else 0.0
+
+    tags = []
+    if x["with_trend"]:
+        tags.append("🏆עם המגמה")
+    if x["rev"]:
+        tags.append("⚡בר היפוך")
+    if x["sector"] in crowded_sectors:
+        tags.append(f"⚠️ עומס סקטוריאלי ({SECTOR_HE.get(x['sector'], x['sector'])})")
+    if x["mcap_missing"]:
+        tags.append("⚠️ שווי שוק לבדיקה ידנית")
+    else:
+        tags.append(f"MCap `${x['mcap'] / 1e9:.1f}B`")
+
+    missing_ind = []
+    atr_str = f"${x['atr']:.2f} ({x['atr'] / x['price'] * 100:.1f}%)" if pd.notna(x["atr"]) else "N/A"
+    if pd.isna(x["atr"]):
+        missing_ind.append("ATR")
+    cci_str = f"{x['cci']:.0f}" if pd.notna(x["cci"]) else "N/A"
+    if pd.isna(x["cci"]):
+        missing_ind.append("CCI")
+
+    if x["sma150"] is not None:
+        rel = "מעל" if x["price"] > x["sma150"] else "מתחת ל-"
+        sma_str = f"{rel} 150 SMA (`${x['sma150']:.2f}`)"
+    else:
+        sma_str = "150 SMA N/A"
+        missing_ind.append("150 SMA")
+
+    miss_note = f" | ⚠️ חסר לבדיקה: {','.join(missing_ind)}" if missing_ind else ""
+    tp_text = dynamic_tp_guidance(x)
+
+    if side == "LONG":
+        trig_line = f"Trig > `${x['trig']:.2f}` | Stop < `${x['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+    else:
+        trig_line = f"Trig < `${x['trig']:.2f}` | Stop > `${x['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+
+    tag_line = f" · {' · '.join(tags)}" if tags else ""
+    lines = [
+        f"**{x['t']}** `${x['price']:.2f}`{tag_line}",
+        f"• {trig_line}",
+        f"• מדדים: RSI `{x['rsi']:.0f}` | CCI `{cci_str}` | ATR `{atr_str}` | {sma_str}{miss_note}",
+        f"• מימוש רווחים: {tp_text}",
+    ]
+    return SEP.join(lines)
 
 
-def send_tier(head, items):
+def send_tier(head, items, crowded_sectors):
     ts = [x["t"] for x in items]
-    for i, part in enumerate(chunks(ts)):
-        if i == 0:
-            lines = []
-            for x in items[:MAX_DETAIL_ROWS]:
-                tags = ("🏆" if x["with_trend"] else "") + ("⚡" if x["rev"] else "")
-                tag_str = f" {tags}" if tags else ""
-                lines.append(
-                    f"• **{x['t']}**{tag_str}: `${x['price']:.2f}` | RSI `{x['rsi']:.0f}` | "
-                    f"Target SMA20: `${x['sma20']:.2f}` (`{x['target_pct']:+.1f}%`)"
-                )
-            if len(items) > MAX_DETAIL_ROWS:
-                lines.append(f"… +{len(items) - MAX_DETAIL_ROWS} נוספים")
-            details = "\n".join(lines)
-            post({"content": f"{head}```{','.join(part)}```\n{details}"})
+    post({"content": f"{head}```{','.join(ts)}```"})
+
+    buf = ""
+    for x in items:
+        card = format_card(x, crowded_sectors)
+        if len(buf) + len(card) + 2 > 1850:
+            post({"content": buf})
+            buf = card
         else:
-            post({"content": f"```{','.join(part)}```"})
+            buf = (buf + SEP + SEP + card) if buf else card
+    if buf:
+        post({"content": buf})
 
 
 def main():
     now = dt.datetime.now(TZ)
-    data = download(TICKERS, "1d", "3y")   # one download serves every timeframe
+    cache = load_sector_cache()
+    data = download(TICKERS, "1d", "3y")
+
     for tf in TIMEFRAMES:
         post({"content": f"**━━━━━━━━━━  {TF_ICON[tf]} {tf.upper()}  ━━━━━━━━━━**"})
-        found, scanned = scan(data, tf)
+        found, sector_counts, scanned = scan(data, tf, cache)
         n = {s: sum(len(v) for v in found[s].values()) for s in SIDES}
 
         for side, (dot, color, explain) in SIDES.items():
-            desc = (f"📅 {now:%d/%m/%Y %H:%M} IL\n"
-                    f"סרקנו: **{scanned}** | 🟢 לונג: **{n['LONG']}** | 🔴 שורט: **{n['SHORT']}**\n"
-                    "💎 Squeeze+Fire | 🔥 Fire | 👀 Watch | 🏆 עם המגמה | ⚡ בר היפוך\n" + explain)
+            crowded = {s for s, cnt in sector_counts[side].items() if s != "Unknown" and cnt >= SECTOR_CROWD_ALERT}
+            warn_lines = []
+            for s in sorted(crowded):
+                warn_lines.append(
+                    f"⚠️ **עומס סקטוריאלי ב-{SECTOR_HE.get(s, s)}** ({sector_counts[side][s]} מניות) — זהירות מתנועה מערכתית!"
+                )
+
+            desc_lines = [
+                f"📅 {now:%d/%m/%Y %H:%M} IL",
+                f"סרקנו: **{scanned}** | 🟢 לונג: **{n['LONG']}** | 🔴 שורט: **{n['SHORT']}** (`> $4B`)",
+                "💎 Squeeze+Fire | 🔥 Fire | 👀 Watch | 🏆 עם המגמה | ⚡ בר היפוך",
+                explain,
+            ]
+            if warn_lines:
+                desc_lines.append("")
+                desc_lines.extend(warn_lines)
             if not n[side]:
-                desc += "\n\nאין סיגנלים."
+                desc_lines.append("")
+                desc_lines.append("אין סיגנלים.")
+
             post({"embeds": [{
                 "title": f"{dot} BB Reversion — {side.title()} [{tf}]",
-                "description": desc,
+                "description": SEP.join(desc_lines),
                 "color": color,
-                "footer": {"text": "BB(20,2) + RSI(14) · SMA20 target · StratNinja"},
+                "footer": {"text": "BB(20,2) + RSI(14) + CCI(20) + 150 SMA · StratNinja Pro"},
                 "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
             }]})
 
             for tier, emoji, heading in TIERS:
                 items = found[side][tier]
                 if items:
-                    send_tier(f"{emoji} **{heading} {side} [{tf}]** · {len(items)}\n", items)
+                    send_tier(f"{emoji} **{heading} {side} [{tf}]** · {len(items)}{SEP}", items, crowded)
 
 
 if __name__ == "__main__":
