@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Swing High & Lows Bot (Pro Filtered) - unbroken swing levels -> Discord webhook.
 
-For each timeframe (Daily / Weekly / Monthly) the script finds the most recent
-confirmed AND unbroken swing high and swing low (a pivot with SWING_BARS
-lower/higher bars on each side, never closed beyond since formation).
-Separates LONG (Support / Low) from SHORT (Resistance / High), ranks A+ setups
-(with SMA200 trend + active price reaction), and sends Confluence & TF lists.
+Upgrades included:
+1. Deduplicated LONG & SHORT watchlists (Confluence 2+ TF & Daily A+ only).
+2. 4-Layer Long/Short Protection:
+   - Rejection/Bounce wick or strong candle close required (no falling knives).
+   - Hard Trigger (> High for Long, < Low for Short) & Stop levels.
+   - Sector Concentration Guard (alerts when 5+ stocks in same sector cluster on levels).
+   - Market Cap filter (>= $4B) checked on candidates only, with manual review fallback.
+3. Full Technical Trade Card per ticker: ATR(14), RSI(14), CCI(20), 150 SMA status,
+   and Dynamic Take-Profit Guidance (structure + volatility + momentum).
 
 pip install yfinance pandas requests tzdata
-1. Paste your webhook URL into WEBHOOK_URL below (keep it secret).
-2. python swing_levels.py
+1. python swing_levels.py
    Test without sending (Windows cmd):  set DRY_RUN=1  &&  python swing_levels.py
 """
 import datetime as dt
@@ -26,27 +29,33 @@ import yfinance as yf
 # ---- settings ---------------------------------------------------------------
 WEBHOOK_URL = "https://discord.com/api/webhooks/1570178540274450585/KRPPrqWt3SVzOWEaI9--K6KoYChF00EWg_JZkNk7STUjqzSa-e9rh-hSQCQBVo8kYKpy"
 BOT_NAME = "Swing High & Lows Bot"
-MIN_PRICE, MAX_PRICE = 2, 2000
-PROXIMITY_PCT = 0.5                                         # price within +/-0.5% of the level
-SWING_BARS = {"Daily": 3, "Weekly": 3, "Monthly": 2}        # bars on each side of a pivot
+MIN_PRICE, MAX_PRICE = 5, 2000
+MIN_MCAP = 4_000_000_000        # $4B minimum market cap
+PROXIMITY_PCT = 0.5             # price within +/-0.5% of unbroken swing level
+SWING_BARS = {"Daily": 3, "Weekly": 3, "Monthly": 2}
 RESAMPLE = {"Daily": None, "Weekly": "W-FRI", "Monthly": "MS"}
-MIN_SAME_SIGNAL = 2    # sector read-out needs this many stocks with the same signal
-MIN_SECTOR_SIZE = 5    # ...and this many stocks in the sector to judge its trend
-TREND_UP_PCT, TREND_DOWN_PCT = 60, 40   # % of sector above its SMA200 -> up / down
+SECTOR_CROWD_ALERT = 5          # warn if >= 5 stocks in the same sector hit same-side levels
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sectors_cache.json")
+
 try:
     TZ = ZoneInfo("Asia/Jerusalem")
-except Exception:  # Windows without tzdata -> use the PC clock
+except Exception:
     TZ = None
 
 SECTOR_HE = {
-    "Basic Materials": "חומרים", "Communication Services": "טלקומוניקציה",
-    "Consumer Cyclical": "צריכה מחזורית", "Consumer Defensive": "צריכה בסיסית",
-    "Energy": "אנרגיה", "Financial Services": "שירותים פיננסים", "Healthcare": "בריאות",
-    "Industrials": "תעשייה", "Real Estate": 'נדל"ן', "Technology": "טכנולוגיה",
-    "Utilities": "תשתיות", "Unknown": "לא ידוע",
+    "Basic Materials": "חומרים",
+    "Communication Services": "טלקומוניקציה",
+    "Consumer Cyclical": "צריכה מחזורית",
+    "Consumer Defensive": "צריכה בסיסית",
+    "Energy": "אנרגיה",
+    "Financial Services": "שירותים פיננסים",
+    "Healthcare": "בריאות",
+    "Industrials": "תעשייה",
+    "Real Estate": "נדלן",
+    "Technology": "טכנולוגיה",
+    "Utilities": "תשתיות",
+    "Unknown": "לא ידוע",
 }
-TF_HE = {"Daily": "יומית", "Weekly": "שבועית", "Monthly": "חודשית"}
 
 TICKERS = [
     "A", "AA", "AAL", "AAOI", "AAON", "AAPL", "ABBV", "ABNB", "ABT", "ACGL",
@@ -152,67 +161,129 @@ TICKERS = [
 ]
 
 
-# ---- data -------------------------------------------------------------------
+# ---- data & indicators ------------------------------------------------------
 def yahoo(t):
-    """Yahoo writes class shares with a dash (BRK-B); TradingView with a dot (BRK.B)."""
     return t.replace(".", "-")
 
 
 def download(tickers, interval, period, chunk=100):
-    """Downloads in chunks so Yahoo doesn't throttle one huge request."""
     frames = []
     for i in range(0, len(tickers), chunk):
         part = [yahoo(t) for t in tickers[i:i + chunk]]
         if len(part) == 1:
-            part.append("SPY")  # keeps the multi-ticker column layout
+            part.append("SPY")
         frames.append(yf.download(part, period=period, interval=interval, group_by="ticker",
                                   auto_adjust=False, progress=False, threads=True))
     return pd.concat(frames, axis=1)
 
 
 def get(data, sym):
-    """One ticker's OHLCV table, or None if Yahoo returned nothing for it."""
     try:
         return data[sym].dropna()
     except KeyError:
         return None
 
 
-def load_sectors(tickers):
-    """Sector per ticker from Yahoo, cached in sectors_cache.json."""
-    try:
-        with open(CACHE, encoding="utf-8") as f:
-            cache = json.load(f)
-    except Exception:
-        cache = {}
-    missing = [t for t in tickers if t not in cache]
-    if missing:
-        print(f"Fetching sectors for {len(missing)} stocks (first run only)...")
+def calc_indicators(df):
+    """Computes ATR(14), RSI(14), CCI(20), SMA(150), SMA(200), and 20d High/Low."""
+    close = df["Close"]
+    high = df["High"]
+    low = df["Low"]
 
-        def fetch(t):
-            try:
-                return t, yf.Ticker(yahoo(t)).info.get("sector")
-            except Exception:
-                return t, None
+    # ATR(14)
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        (high - low),
+        (high - prev_close).abs(),
+        (low - prev_close).abs(),
+    ], axis=1).max(axis=1)
+    atr14 = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
 
-        with ThreadPoolExecutor(max_workers=5) as ex:
-            for t, sector in ex.map(fetch, missing):
-                if sector:  # failed lookups are retried on the next run
-                    cache[t] = sector
+    # RSI(14)
+    delta = close.diff()
+    up = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    dn = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rs = up / dn.replace(0, float("nan"))
+    rsi14 = float((100 - (100 / (1 + rs))).iloc[-1])
+
+    # CCI(20)
+    tp = (high + low + close) / 3.0
+    sma_tp = tp.rolling(20).mean()
+    mad_tp = tp.rolling(20).apply(lambda x: (abs(x - x.mean())).mean(), raw=True)
+    cci20 = float(((tp - sma_tp) / (0.015 * mad_tp.replace(0, float("nan")))).iloc[-1])
+
+    # SMA 150 & SMA 200
+    sma150 = float(close.rolling(150).mean().iloc[-1]) if len(close) >= 150 else None
+    sma200 = float(close.rolling(200).mean().iloc[-1]) if len(close) >= 200 else None
+
+    # 20-day structure (excluding today)
+    hi20 = float(high.iloc[-21:-1].max()) if len(high) >= 21 else float(high.max())
+    lo20 = float(low.iloc[-21:-1].min()) if len(low) >= 21 else float(low.min())
+
+    return {
+        "atr": atr14,
+        "rsi": rsi14,
+        "cci": cci20,
+        "sma150": sma150,
+        "sma200": sma200,
+        "hi20": hi20,
+        "lo20": lo20,
+    }
+
+
+def fetch_mcap_and_sector(tickers, cache):
+    """Fetches Market Cap (and missing sectors) ONLY for filtered candidates."""
+    results = {}
+    cache_updated = False
+
+    def worker(t):
+        mcap = None
+        sec = cache.get(t)
+        try:
+            tk = yf.Ticker(yahoo(t))
+            fi = getattr(tk, "fast_info", None)
+            if fi:
+                mcap = fi.get("marketCap") or fi.get("market_cap")
+            if not mcap or not sec:
+                info = tk.info or {}
+                if not mcap:
+                    mcap = info.get("marketCap")
+                if not sec:
+                    sec = info.get("sector")
+        except Exception:
+            pass
+        return t, mcap, sec
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for t, mcap, sec in ex.map(worker, tickers):
+            results[t] = (mcap, sec or "Unknown")
+            if sec and t not in cache:
+                cache[t] = sec
+                cache_updated = True
+
+    if cache_updated:
         try:
             with open(CACHE, "w", encoding="utf-8") as f:
                 json.dump(cache, f)
         except Exception:
             pass
-    return cache
+    return results
 
 
-# ---- swing levels -----------------------------------------------------------
+def load_sector_cache():
+    try:
+        with open(CACHE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+# ---- swing levels & reaction ------------------------------------------------
 def last_unbroken_swings(highs, lows, closes, n):
     """Most recent confirmed AND unbroken swing high / swing low prices."""
     sh = sl = None
     total = len(highs)
-    for i in range(total - n - 1, n - 1, -1):   # newest confirmed pivot first
+    for i in range(total - n - 1, n - 1, -1):
         if sh is None and highs[i] > highs[i - n:i].max() and highs[i] >= highs[i + 1:i + n + 1].max():
             lvl = float(highs[i])
             if i + 1 >= total - 1 or closes[i + 1:-1].max() <= lvl:
@@ -226,8 +297,8 @@ def last_unbroken_swings(highs, lows, closes, n):
     return sh, sl
 
 
-def price_reaction(cur):
-    """Returns ('LONG' | 'SHORT' | None) based on active candle rejection/bounce."""
+def candle_rejection(cur):
+    """Requires active rejection/bounce wick or strong directional close (no falling knives)."""
     rng = float(cur.High - cur.Low)
     if rng <= 0:
         return None
@@ -235,25 +306,63 @@ def price_reaction(cur):
     lower_wick = float((min(cur.Open, cur.Close) - cur.Low) / rng)
     upper_wick = float((cur.High - max(cur.Open, cur.Close)) / rng)
 
-    if (cur.Close > cur.Open and c_pos >= 0.55) or lower_wick >= 0.55:
+    if lower_wick >= 0.45 or (cur.Close > cur.Open and c_pos >= 0.55):
         return "LONG"
-    if (cur.Close < cur.Open and c_pos <= 0.45) or upper_wick >= 0.55:
+    if upper_wick >= 0.45 or (cur.Close < cur.Open and c_pos <= 0.45):
         return "SHORT"
     return None
 
 
+def dynamic_tp_guidance(side, trig, stop, ind):
+    """Builds tailored take-profit advice from structure, ATR, RSI, and CCI."""
+    risk = abs(trig - stop)
+    if risk <= 0:
+        return "ניהול ידני לפי מבנה מחיר"
+
+    atr = ind["atr"]
+    rsi = ind["rsi"]
+    cci = ind["cci"]
+    notes = []
+
+    if side == "LONG":
+        tp1 = trig + 1.5 * risk
+        tp2 = trig + 2.5 * risk
+        # Check nearby 20d high resistance
+        if trig < ind["hi20"] < tp1:
+            notes.append(f"התנגדות 20D קרובה ב-${ind['hi20']:.2f} (ממש חלקי שם)")
+        else:
+            notes.append(f"יעד 1 (1.5R): ${tp1:.2f} | יעד 2 (2.5R): ${tp2:.2f}")
+        if pd.notna(rsi) and rsi >= 68:
+            notes.append(f"RSI מתוח ({rsi:.0f}) -> מימוש חלקי מהיר ב-1R")
+        elif pd.notna(cci) and cci > 100:
+            notes.append(f"מומנטום CCI חזק ({cci:.0f}) -> השאר רצה")
+    else:
+        tp1 = trig - 1.5 * risk
+        tp2 = trig - 2.5 * risk
+        # Check nearby 20d low support
+        if tp1 < ind["lo20"] < trig:
+            notes.append(f"תמיכת 20D קרובה ב-${ind['lo20']:.2f} (ממש חלקי שם)")
+        else:
+            notes.append(f"יעד 1 (1.5R): ${tp1:.2f} | יעד 2 (2.5R): ${tp2:.2f}")
+        if pd.notna(rsi) and rsi <= 32:
+            notes.append(f"RSI מכירת יתר ({rsi:.0f}) -> מימוש חלקי מהיר ב-1R")
+        elif pd.notna(cci) and cci < -100:
+            notes.append(f"מומנטום CCI שלילי חזק ({cci:.0f}) -> השאר רצה")
+
+    if pd.notna(atr) and atr > 0:
+        notes.append(f"טווח ATR יומי: ${atr:.2f}")
+    return " · ".join(notes)
+
+
+# ---- scan -------------------------------------------------------------------
 def scan():
     data = download(TICKERS, "1d", "5y")
-    hits = {tf: {"Low": [], "High": []} for tf in SWING_BARS}
-    tfs_of = {"Low": {}, "High": {}}
-    meta = {}
-    events = []
-    uptrend = {}
+    raw_cands = []
     scanned = 0
 
     for t in TICKERS:
         df = get(data, yahoo(t))
-        if df is None or len(df) < 30:
+        if df is None or len(df) < 155:
             continue
         scanned += 1
         cur = df.iloc[-1]
@@ -261,179 +370,217 @@ def scan():
         if not (MIN_PRICE <= price <= MAX_PRICE):
             continue
 
-        is_up = None
-        if len(df) >= 200:
-            is_up = price > float(df.Close.iloc[-200:].mean())
-            uptrend[t] = is_up
+        react = candle_rejection(cur)
+        if react is None:
+            continue  # Protection layer 1: skip falling knives / unrejected candles
 
-        react = price_reaction(cur)
-        meta[t] = {"price": price, "is_up": is_up, "react": react, "levels": {}}
+        ind = calc_indicators(df)
+        is_up200 = (price > ind["sma200"]) if ind["sma200"] is not None else False
+        is_dn200 = (price < ind["sma200"]) if ind["sma200"] is not None else False
 
+        matched = {"LONG": {}, "SHORT": {}}
         for tf, rule in RESAMPLE.items():
             bars = df if rule is None else df.resample(rule).agg(
                 {"High": "max", "Low": "min", "Close": "last"}).dropna()
-            sh, sl = last_unbroken_swings(bars.High.values, bars.Low.values, bars.Close.values, SWING_BARS[tf])
-            for side, level in (("Low", sl), ("High", sh)):
-                if level is not None and abs(price / level - 1) * 100 <= PROXIMITY_PCT:
-                    hits[tf][side].append(t)
-                    tfs_of[side].setdefault(t, set()).add(tf)
-                    meta[t]["levels"][(side, tf)] = level
-                    events.append((t, tf, side))
+            sh, sl = last_unbroken_swings(
+                bars.High.values, bars.Low.values, bars.Close.values, SWING_BARS[tf]
+            )
+            if sl is not None and abs(price / sl - 1) * 100 <= PROXIMITY_PCT:
+                matched["LONG"][tf] = sl
+            if sh is not None and abs(price / sh - 1) * 100 <= PROXIMITY_PCT:
+                matched["SHORT"][tf] = sh
 
-    def rank_key(t, side):
-        m = meta[t]
-        with_trend = (m["is_up"] is True) if side == "Low" else (m["is_up"] is False)
-        has_react = (m["react"] == "LONG") if side == "Low" else (m["react"] == "SHORT")
-        return (not (with_trend and has_react), not with_trend, not has_react, t)
+        # Keep only high-conviction setups (Confluence 2+ TF OR Daily A+ with SMA200 + Reaction)
+        for side, dir_ok in (("LONG", is_up200), ("SHORT", is_dn200)):
+            if react != side:
+                continue
+            lvls = matched[side]
+            if not lvls:
+                continue
+            is_conf = len(lvls) >= 2
+            is_aplus = ("Daily" in lvls) and dir_ok
+            if not (is_conf or is_aplus):
+                continue
 
-    for tf, h in hits.items():
-        for side in ("Low", "High"):
-            h[side].sort(key=lambda t, s=side: rank_key(t, s))
+            if side == "LONG":
+                trig = float(cur.High)
+                stop = min(float(cur.Low), min(lvls.values()))
+            else:
+                trig = float(cur.Low)
+                stop = max(float(cur.High), max(lvls.values()))
 
-    return hits, tfs_of, meta, events, uptrend, scanned, rank_key
+            raw_cands.append({
+                "t": t,
+                "side": side,
+                "price": price,
+                "lvls": lvls,
+                "is_conf": is_conf,
+                "is_aplus": is_aplus,
+                "trig": trig,
+                "stop": stop,
+                "ind": ind,
+            })
 
+    if not raw_cands:
+        return [], [], {}, scanned
 
-def remark(side, up):
-    """Rule-based market remark from the sector's trend (up = % of sector above SMA200)."""
-    if up is None:
-        return ""
-    if side == "Low" and up >= TREND_UP_PCT:
-        return "חיזוק מגמת עלייה בשוק"
-    if side == "High" and up <= TREND_DOWN_PCT:
-        return "חיזוק מגמת ירידה בשוק"
-    return "חוסר יציבות בשוק"
+    # Fetch Market Cap & Sector ONLY for candidates
+    cache = load_sector_cache()
+    uniq_tickers = sorted({c["t"] for c in raw_cands})
+    meta_map = fetch_mcap_and_sector(uniq_tickers, cache)
 
+    filtered = []
+    sector_counts = {"LONG": {}, "SHORT": {}}
 
-def sector_analysis(events, uptrend, sectors):
-    """Signals grouped by sector: same level type + timeframe on 2+ stocks."""
-    by_sector = {}
-    for t, tf, side in events:
-        by_sector.setdefault(sectors.get(t, "Unknown"), {}).setdefault((side, tf), set()).add(t)
+    for c in raw_cands:
+        mcap, sec = meta_map.get(c["t"], (None, "Unknown"))
+        if mcap is not None and mcap < MIN_MCAP:
+            continue  # Exclude confirmed < $4B stocks
+        c["mcap"] = mcap
+        c["mcap_missing"] = (mcap is None)
+        c["sector"] = sec
+        filtered.append(c)
+        sector_counts[c["side"]][sec] = sector_counts[c["side"]].get(sec, 0) + 1
 
-    lines = []
-    for sec in sorted(by_sector, key=lambda s: -sum(len(v) for v in by_sector[s].values())):
-        name = SECTOR_HE.get(sec, sec)
-        members = [t for t in uptrend if sectors.get(t) == sec]
-        up = None
-        if sec != "Unknown" and len(members) >= MIN_SECTOR_SIZE:
-            up = sum(uptrend[t] for t in members) / len(members) * 100
+    def sort_key(c):
+        return (not c["is_conf"], -len(c["lvls"]), not c["is_aplus"], c["t"])
 
-        groups = [(k, v) for k, v in by_sector[sec].items() if len(v) >= MIN_SAME_SIGNAL]
-        if not groups:
-            lines.append(f"• {name} — אין מספיק מניות באותו סיגנל.")
-            continue
-        for (side, tf), ts in sorted(groups, key=lambda kv: -len(kv[1])):
-            kind = "תמיכה" if side == "Low" else "התנגדות"
-            tail = f", {remark(side, up)}" if remark(side, up) else ""
-            lines.append(f"• {name} — {', '.join(sorted(ts))}: תבנית {kind} {TF_HE[tf]}{tail}.")
-    return lines[:12]
+    longs = sorted([c for c in filtered if c["side"] == "LONG"], key=sort_key)
+    shorts = sorted([c for c in filtered if c["side"] == "SHORT"], key=sort_key)
+    return longs, shorts, sector_counts, scanned
 
 
 # ---- Discord ----------------------------------------------------------------
 def post(payload):
     payload["username"] = BOT_NAME
     if os.environ.get("DRY_RUN"):
-        try:
-            print(json.dumps(payload, ensure_ascii=False, indent=1))
-        except UnicodeEncodeError:
-            print(json.dumps(payload, ensure_ascii=True, indent=1))
+        print(json.dumps(payload, ensure_ascii=False, indent=1))
         return
-    if "PASTE_YOUR" in WEBHOOK_URL:
-        raise SystemExit("Paste your webhook URL into WEBHOOK_URL at the top of the file.")
     while True:
         r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
-        if r.status_code == 429:  # rate limited
+        if r.status_code == 429:
             time.sleep(r.json().get("retry_after", 1))
             continue
         r.raise_for_status()
         return
 
 
-def format_details(ts, side, meta, tf_filter=None, limit=15):
-    lines = []
-    for t in ts[:limit]:
-        m = meta[t]
-        price = m["price"]
-        with_trend = (m["is_up"] is True) if side == "Low" else (m["is_up"] is False)
-        has_react = (m["react"] == "LONG") if side == "Low" else (m["react"] == "SHORT")
+def format_card(c, crowded_sectors):
+    t = c["t"]
+    side = c["side"]
+    ind = c["ind"]
+    risk = abs(c["trig"] - c["stop"])
+    risk_pct = (risk / c["trig"] * 100) if c["trig"] > 0 else 0.0
 
-        badges = []
-        if with_trend and has_react:
-            badges.append("🏆A+")
-        else:
-            if with_trend:
-                badges.append("📈Trend")
-            if has_react:
-                badges.append("⚡React")
-        badge_str = (" " + " ".join(badges)) if badges else ""
+    # Badges
+    tf_order = [tf for tf in ("Monthly", "Weekly", "Daily") if tf in c["lvls"]]
+    tf_str = "+".join(tf_order)
+    lvl_details = " | ".join(f"{tf[:1]}: `${c['lvls'][tf]:.2f}`" for tf in tf_order)
 
-        if tf_filter:
-            lvl = m["levels"].get((side, tf_filter))
-            lvl_txt = f"Lvl `${lvl:,.2f}`" if lvl else ""
-        else:
-            matched_tfs = [tf for (s, tf) in m["levels"] if s == side]
-            lvl_txt = "+".join(matched_tfs)
+    tags = []
+    if c["is_conf"]:
+        tags.append(f"🔥Confluence ({tf_str})")
+    if c["is_aplus"]:
+        tags.append("🏆A+")
+    if c["sector"] in crowded_sectors:
+        tags.append(f"⚠️ עומס סקטוריאלי ({SECTOR_HE.get(c['sector'], c['sector'])})")
+    if c["mcap_missing"]:
+        tags.append("⚠️ שווי שוק לבדיקה ידנית")
+    else:
+        tags.append(f"MCap `${c['mcap'] / 1e9:.1f}B`")
 
-        lines.append(f"• **{t}** `${price:,.2f}` | {lvl_txt}{badge_str}")
-    return "\n".join(lines)
+    # Technicals line
+    missing_ind = []
+    atr_str = f"${ind['atr']:.2f} ({ind['atr'] / c['price'] * 100:.1f}%)" if pd.notna(ind["atr"]) else "N/A"
+    if pd.isna(ind["atr"]):
+        missing_ind.append("ATR")
+    rsi_str = f"{ind['rsi']:.0f}" if pd.notna(ind["rsi"]) else "N/A"
+    if pd.isna(ind["rsi"]):
+        missing_ind.append("RSI")
+    cci_str = f"{ind['cci']:.0f}" if pd.notna(ind["cci"]) else "N/A"
+    if pd.isna(ind["cci"]):
+        missing_ind.append("CCI")
+
+    if ind["sma150"] is not None:
+        rel = "מעל" if c["price"] > ind["sma150"] else "מתחת ל-"
+        sma_str = f"{rel} 150 SMA (`${ind['sma150']:.2f}`)"
+    else:
+        sma_str = "150 SMA N/A"
+        missing_ind.append("150 SMA")
+
+    miss_note = f" | ⚠️ חסר לבדיקה: {','.join(missing_ind)}" if missing_ind else ""
+    tp_text = dynamic_tp_guidance(side, c["trig"], c["stop"], ind)
+
+    if side == "LONG":
+        trig_line = f"Trig > `${c['trig']:.2f}` | Stop < `${c['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+    else:
+        trig_line = f"Trig < `${c['trig']:.2f}` | Stop > `${c['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+
+    return (
+        f"**{t}** `${c['price']:.2f}` · {' · '.join(tags)}"
+        f"• רמות: {lvl_details}"
+        f"• {trig_line}"
+        f"• מדדים: ATR `{atr_str}` | RSI `{rsi_str}` | CCI `{cci_str}` | {sma_str}{miss_note}"
+        f"• מימוש רווחים: {tp_text}"
+    )
 
 
-def send_section(head, ts, side, meta, tf_filter=None, per_msg=250):
-    if not ts:
+def send_side_messages(emoji, title, items, crowded_sectors):
+    if not items:
         return
-    for i in range(0, len(ts), per_msg):
-        part = ts[i:i + per_msg]
-        prefix = head if i == 0 else ""
-        details = format_details(part, side, meta, tf_filter=tf_filter) if i == 0 else ""
-        extra = f"\n{details}" if details else ""
-        post({"content": f"{prefix}```{','.join(part)}```{extra}"})
+    tickers_csv = ",".join(c["t"] for c in items)
+    header = f"{emoji} **{title} ({len(items)})**
+```{tickers_csv}```"
+    post({"content": header})
+
+    # Chunk cards safely under Discord's 2000-char limit
+    buf = ""
+    for c in items:
+        card = format_card(c, crowded_sectors)
+        if len(buf) + len(card) + 2 > 1850:
+            post({"content": buf})
+            buf = card
+        else:
+            buf = f"{buf}
+
+{card}" if buf else card
+    if buf:
+        post({"content": buf})
 
 
 def main():
-    hits, tfs_of, meta, events, uptrend, scanned, rank_key = scan()
+    longs, shorts, sector_counts, scanned = scan()
     now = dt.datetime.now(TZ)
 
-    conf_low = sorted([t for t, s in tfs_of["Low"].items() if len(s) >= 2],
-                      key=lambda t: (-len(tfs_of["Low"][t]),) + rank_key(t, "Low"))
-    conf_high = sorted([t for t, s in tfs_of["High"].items() if len(s) >= 2],
-                       key=lambda t: (-len(tfs_of["High"][t]),) + rank_key(t, "High"))
-    n_conf = len(conf_low) + len(conf_high)
+    crowded_long = {s for s, cnt in sector_counts["LONG"].items() if s != "Unknown" and cnt >= SECTOR_CROWD_ALERT}
+    crowded_short = {s for s, cnt in sector_counts["SHORT"].items() if s != "Unknown" and cnt >= SECTOR_CROWD_ALERT}
 
-    if events:
-        lines = sector_analysis(events, uptrend, load_sectors(TICKERS))
-        if lines:
-            post({"embeds": [{
-                "title": "🤖 ניתוח סקטוריאלי",
-                "description": "\n\n".join(lines)[:4000],
-                "color": 0x9B59B6,
-                "footer": {"text": "Strat Ninja • Unbroken Swing Levels"},
-            }]})
+    warn_lines = []
+    for s in sorted(crowded_long):
+        warn_lines.append(f"⚠️ **עומס תמיכות ב-{SECTOR_HE.get(s, s)}** ({sector_counts['LONG'][s]} מניות) — זהירות משבירה סקטוריאלית!")
+    for s in sorted(crowded_short):
+        warn_lines.append(f"⚠️ **עומס התנגדויות ב-{SECTOR_HE.get(s, s)}** ({sector_counts['SHORT'][s]} מניות) — זהירות מפריצה סקטוריאלית!")
 
-    tf_lines = [f"**{tf}:** {len(h['Low']) + len(h['High'])} "
-                f"(🟢Low/Support: {len(h['Low'])} | 🔴High/Resist: {len(h['High'])})"
-                for tf, h in hits.items()]
+    desc = (
+        f"📅 {now:%d-%m-%Y %H:%M}"
+        f"📊 נסרקו: {scanned} | עברו סינון איכות (`> $4B` + תגובת נר): **{len(longs) + len(shorts)}**"
+        f"🟢 LONG: **{len(longs)}** | 🔴 SHORT: **{len(shorts)}**"
+        f"🛡️ הגנות פעילות: איחוד כפילויות (D/W/M) · חובת דחיית נר · טריגר/סטופ · התראת עומס סקטוריאלי"
+    )
+    if warn_lines:
+        desc += "
+
+" + "".join(warn_lines)
+
     post({"embeds": [{
-        "title": "🎯 Swing Level Scanner (Unbroken Levels)",
-        "description": (f"📅 {now:%d-%m-%Y %H:%M}\n"
-                        f"📊 נסרקו: {scanned} | התאמות: **{len(events)}**\n"
-                        f"🎯 קרבה: ±{PROXIMITY_PCT:g}% (רמות שלמות שלא נפרצו)\n"
-                        f"🔥 Confluence (2+ TF): **{n_conf}** (🟢 {len(conf_low)} | 🔴 {len(conf_high)})\n"
-                        f"🏆A+ = עם מגמת SMA200 + תגובת נר פעילה\n\n" + "\n".join(tf_lines)),
+        "title": "🎯 Swing Level Scanner Pro (Filtered & Protected)",
+        "description": desc,
         "color": 0xE8A33D,
-        "footer": {"text": "Strat Ninja • Unbroken Swing Levels"},
+        "footer": {"text": "Strat Ninja • Unbroken Swing Levels Pro"},
     }]})
 
-    send_section(f"🟢🔥 **Confluence LONG (Support 2+ TF)** · {len(conf_low)}\n",
-                 conf_low, "Low", meta)
-    send_section(f"🔴🔥 **Confluence SHORT (Resistance 2+ TF)** · {len(conf_high)}\n",
-                 conf_high, "High", meta)
-
-    for tf in ("Monthly", "Weekly", "Daily"):
-        h = hits[tf]
-        send_section(f"🟢 **Swing Low (Support) — {tf}** · {len(h['Low'])}\n",
-                     h["Low"], "Low", meta, tf_filter=tf)
-        send_section(f"🔴 **Swing High (Resistance) — {tf}** · {len(h['High'])}\n",
-                     h["High"], "High", meta, tf_filter=tf)
+    send_side_messages("🟢", "LONG Swing Setups (Support + Rejection)", longs, crowded_long)
+    send_side_messages("🔴", "SHORT Swing Setups (Resistance + Rejection)", shorts, crowded_short)
 
 
 if __name__ == "__main__":
