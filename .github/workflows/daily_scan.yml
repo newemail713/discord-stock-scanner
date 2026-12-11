@@ -1,4 +1,4 @@
-name: Daily Stock Breakout Scanner
+name: Daily Stock Scanners
 
 on:
   schedule:
@@ -14,6 +14,7 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,24 +28,42 @@ jobs:
         run: |
           pip install requests pandas numpy mplfinance yfinance six pyarrow matplotlib tzdata
 
-      - name: Run All Scanners
+      - name: Run Scanners (Batch 1 - Core Strat & Levels)
         env:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
           python swing_levels.py
+          sleep 10
           python bollinger_sniper.py
+          sleep 10
           python daily_reversal.py
+          sleep 10
           python daily_scanner.py
+          sleep 10
           python highs_lows.py
+          sleep 10
           python sniper_sma.py
+
+      - name: Cooldown before Batch 2 (Prevent Yahoo HTTP 429)
+        run: sleep 25
+
+      - name: Run Scanners (Batch 2 - Momentum, Volume, Options & Market Scanner)
+        env:
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
           python sma20_mfi.py
+          sleep 10
           python fibonacci_scanner.py
+          sleep 10
           python unusual_volume.py
+          sleep 20
           python options_scanner.py
+          sleep 15
           python scanner.py
 
-      - name: Save updated market data
+      - name: Commit updated data and caches
         run: |
           git config user.name "Scanner Bot"
           git config user.email "bot@github.com"
