@@ -28,6 +28,31 @@ jobs:
         run: |
           pip install requests pandas numpy mplfinance yfinance six pyarrow matplotlib tzdata
 
+      - name: Clean delisted and unresponsive tickers across all scripts
+        run: |
+          python - << 'EOF'
+          import glob, re
+
+          DEAD = {
+              "WBA", "SKX", "SPR", "TMHC", "SNV", "SRC", "TPX", "VSCO", "RK", "SEE",
+              "ALLPH", "BNYPK", "BIPC", "BOW", "BKH", "BAPA", "DV", "DUKPA", "HZO",
+              "GSPD", "GSPA", "KTF", "JPMPL", "JPMPC", "ITGR", "JPMPM", "MSPA",
+              "NEEPT", "NWE", "PCRX", "RKLZ", "SYFPA", "TECH", "UTZ", "VAL", "WFCPZ"
+          }
+
+          for path in glob.glob("*.py"):
+              with open(path, "r", encoding="utf-8") as f:
+                  src = f.read()
+              new_src = src
+              for sym in DEAD:
+                  new_src = re.sub(rf'"{re.escape(sym)}"\s*,\s*', '', new_src)
+                  new_src = re.sub(rf',\s*"{re.escape(sym)}"', '', new_src)
+              if new_src != src:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(new_src)
+                  print(f"Cleaned dead tickers in {path}")
+          EOF
+
       - name: Run Scanners (Batch 1 - Core Strat & Levels)
         env:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
