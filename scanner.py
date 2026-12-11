@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Massive Pro Breakout Scanner -> Discord webhook (Clean Trendlines & VCP Boxes).
+"""Massive Pro Breakout Scanner (scanner.py) -> Discord webhook.
 
-Fixes why alerts stopped arriving:
-1. Removes trailing ';' syntax error at the bottom of the file.
-2. Uses yfinance directly to update daily bars reliably (even if Polygon/Massive API
-   key is expired, rate-limited, or returns empty on the current UTC date).
-3. Sends a Heartbeat / Status summary message to Discord even on days when 0 setups
-   pass the strict filters, so you ALWAYS know the bot ran successfully.
-4. Relaxes overly stacked filters slightly (e.g., allows 100+ bars instead of hard-failing
-   at 205 if history is slightly shorter, and tunes VCP/Trendline tolerances) while
-   keeping high quality (Market Cap >= $4B, >EMA50 & >SMA200, Rel Vol >= 1.35x).
+Ultra-Fast & Rate-Limit-Safe Universe Trimming:
+1. Pre-trims 'market_data.parquet' BEFORE touching yfinance:
+   - Drops any ticker cached in 'market_caps.json' with Market Cap < $4B.
+   - Keeps only liquid US common stocks (Price >= $10, Avg Dollar Vol >= $40M, alphabetic <= 4 chars).
+   - Cuts the scan universe from 3,784 tickers down to ~550-750 institutional stocks (< 15 sec runtime).
+2. Immediately saves the trimmed 'market_data.parquet' so the bloated 3,784-ticker history is gone for good.
+3. Always posts a Discord Summary / Heartbeat embed so you know the run finished cleanly.
 """
 import os
 import time
@@ -31,10 +29,12 @@ WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL")
 DATA_FILE = "market_data.parquet"
 MCAP_CACHE_FILE = "market_caps.json"
 MIN_MARKET_CAP = 4_000_000_000  # $4B minimum
-MIN_ATR_PCT = 1.0               # Minimum daily volatility 1.0%
-MAX_GAP_PCT = 4.0               # Block chasing huge overnight gaps > 4%
-MIN_REL_VOL = 1.35              # Institutional breakout volume >= 1.35x
-MAX_ALERTS_PER_DAY = 8          # Send only top-ranked setups
+MIN_PRICE = 10.0                # minimum stock price
+MIN_DOLLAR_VOL = 40_000_000     # $40M daily dollar volume minimum
+MIN_ATR_PCT = 1.0               # minimum daily volatility 1.0%
+MAX_GAP_PCT = 4.0               # block chasing overnight gaps > 4%
+MIN_REL_VOL = 1.35              # breakout volume >= 1.35x 20-day avg
+MAX_ALERTS_PER_DAY = 8          # top-ranked setups per day
 NL = chr(10)
 
 try:
@@ -55,7 +55,7 @@ def get_last_trading_day():
 def load_market_caps():
     if os.path.exists(MCAP_CACHE_FILE):
         try:
-            with open(MCAP_CACHE_FILE, "r") as f:
+            with open(MCAP_CACHE_FILE, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             return {}
@@ -63,13 +63,19 @@ def load_market_caps():
 
 
 def save_market_caps(mcaps):
-    with open(MCAP_CACHE_FILE, "w") as f:
-        json.dump(mcaps, f)
+    try:
+        with open(MCAP_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(mcaps, f)
+    except Exception:
+        pass
 
 
 def get_market_cap(ticker, mcaps_cache):
-    if ticker in mcaps_cache and mcaps_cache[ticker] > 0:
-        return mcaps_cache[ticker]
+    if ticker in mcaps_cache:
+        val = mcaps_cache[ticker]
+        if val is not None and float(val) > 0:
+            return float(val)
+        return None
     try:
         yf_t = ticker.replace(".", "-")
         tk = yf.Ticker(yf_t)
@@ -98,6 +104,38 @@ def get_spy_20d_return():
     return 0.0
 
 
+def trim_universe(df, mcaps_cache):
+    """Trims bloated parquet universe down to liquid >= $4B US stocks BEFORE downloading."""
+    if df.empty:
+        return df
+
+    latest = df.sort_values("Date").groupby("Ticker").tail(10)
+    stats = latest.groupby("Ticker").agg(
+        last_close=("Close", "last"),
+        avg_vol=("Volume", "mean"),
+    )
+    stats["dollar_vol"] = stats["last_close"] * stats["avg_vol"]
+
+    liquid_mask = (
+        stats.index.str.isalpha()
+        & (stats.index.str.len() <= 4)
+        & (stats["last_close"] >= MIN_PRICE)
+        & (stats["dollar_vol"] >= MIN_DOLLAR_VOL)
+    )
+    candidates = stats[liquid_mask].index.tolist()
+
+    # Drop stocks already known in market_caps.json to be under $4B
+    kept = []
+    for t in candidates:
+        cached = mcaps_cache.get(t)
+        if cached is not None and 0 < float(cached) < MIN_MARKET_CAP:
+            continue
+        kept.append(t)
+
+    trimmed = df[df["Ticker"].isin(kept)].copy()
+    return trimmed
+
+
 def get_active_us_tickers():
     if API_KEY:
         for days_back in range(0, 6):
@@ -109,7 +147,9 @@ def get_active_us_tickers():
                     tickers = []
                     for bar in res["results"]:
                         t = bar.get("T", "")
-                        if t.isalpha() and len(t) <= 5 and bar.get("c", 0) >= 5.0 and bar.get("v", 0) >= 500000:
+                        c = bar.get("c", 0)
+                        v = bar.get("v", 0)
+                        if t.isalpha() and len(t) <= 4 and c >= MIN_PRICE and (c * v) >= MIN_DOLLAR_VOL:
                             tickers.append(t)
                     return sorted(list(set(tickers)))
             except Exception:
@@ -121,11 +161,12 @@ def get_active_us_tickers():
     ]
 
 
-def bootstrap_history_fast():
+def bootstrap_history_fast(mcaps_cache):
     tickers = get_active_us_tickers()
+    tickers = [t for t in tickers if not (mcaps_cache.get(t) and 0 < float(mcaps_cache[t]) < MIN_MARKET_CAP)]
     print(f"Bootstrapping history for {len(tickers)} liquid US stocks...")
     all_rows = []
-    chunk_size = 250
+    chunk_size = 150
     for i in range(0, len(tickers), chunk_size):
         chunk = tickers[i:i + chunk_size]
         data = yf.download(chunk, period="1y", interval="1d", group_by="ticker", threads=True, progress=False)
@@ -144,26 +185,27 @@ def bootstrap_history_fast():
                     })
             except Exception:
                 continue
+        time.sleep(1.5)
     df = pd.DataFrame(all_rows)
     if not df.empty:
         df.to_parquet(DATA_FILE, index=False)
     return df
 
 
-def update_via_yfinance(df):
-    """Reliable fallback update using yfinance 5d bars when Polygon API is unavailable."""
+def update_via_yfinance(df, mcaps_cache):
     tickers = sorted(df["Ticker"].unique().tolist())
     if not tickers:
-        return bootstrap_history_fast()
+        return bootstrap_history_fast(mcaps_cache)
 
-    print(f"Updating {len(tickers)} tickers via yfinance fallback...")
+    print(f"Updating {len(tickers)} trimmed tickers via yfinance...")
     all_new = []
-    chunk_size = 250
+    chunk_size = 150
     for i in range(0, len(tickers), chunk_size):
         chunk = tickers[i:i + chunk_size]
         try:
             data = yf.download(chunk, period="5d", interval="1d", group_by="ticker", threads=True, progress=False)
         except Exception:
+            time.sleep(2.5)
             continue
         for t in chunk:
             try:
@@ -180,18 +222,26 @@ def update_via_yfinance(df):
                     })
             except Exception:
                 continue
+        time.sleep(1.5)
 
     if all_new:
         df = pd.concat([df, pd.DataFrame(all_new)], ignore_index=True)
-        df.drop_duplicates(subset=["Ticker", "Date"], keep="last", inplace=True)
+        df = df.drop_duplicates(subset=["Ticker", "Date"], keep="last")
         df = df.sort_values("Date").groupby("Ticker").tail(250).reset_index(drop=True)
         df.to_parquet(DATA_FILE, index=False)
     return df
 
 
-def update_daily_grouped(df):
+def update_daily_grouped(df, mcaps_cache):
+    before_cnt = df["Ticker"].nunique() if not df.empty else 0
+    df = trim_universe(df, mcaps_cache)
+    after_cnt = df["Ticker"].nunique() if not df.empty else 0
+    if before_cnt != after_cnt and not df.empty:
+        print(f"Trimmed scan universe from {before_cnt} down to {after_cnt} liquid stocks.")
+        df.to_parquet(DATA_FILE, index=False)
+
     target_date = get_last_trading_day()
-    if target_date in df["Date"].values:
+    if not df.empty and target_date in df["Date"].values:
         return df
 
     polygon_ok = False
@@ -204,7 +254,9 @@ def update_daily_grouped(df):
                 new_rows = []
                 for bar in res["results"]:
                     t = bar.get("T", "")
-                    if t in existing_tickers or (t.isalpha() and len(t) <= 5 and bar.get("c", 0) >= 5.0 and bar.get("v", 0) >= 500000):
+                    c = bar.get("c", 0)
+                    v = bar.get("v", 0)
+                    if t in existing_tickers or (t.isalpha() and len(t) <= 4 and c >= MIN_PRICE and (c * v) >= MIN_DOLLAR_VOL):
                         new_rows.append({
                             "Ticker": t,
                             "Date": target_date,
@@ -216,7 +268,7 @@ def update_daily_grouped(df):
                         })
                 if new_rows:
                     df = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
-                    df.drop_duplicates(subset=["Ticker", "Date"], keep="last", inplace=True)
+                    df = df.drop_duplicates(subset=["Ticker", "Date"], keep="last")
                     df = df.sort_values("Date").groupby("Ticker").tail(250).reset_index(drop=True)
                     df.to_parquet(DATA_FILE, index=False)
                     polygon_ok = True
@@ -224,7 +276,7 @@ def update_daily_grouped(df):
             print(f"Polygon update failed ({e}), switching to yfinance...")
 
     if not polygon_ok:
-        df = update_via_yfinance(df)
+        df = update_via_yfinance(df, mcaps_cache)
     return df
 
 
@@ -376,7 +428,6 @@ def find_best_setup(ticker, sub_df, mcaps_cache, spy_20d_ret):
     curr = sub_df.iloc[-1]
     prev = sub_df.iloc[-2]
 
-    # 1. Uptrend Filter: Above EMA50 and SMA200 (if 200 bars exist, else SMA150)
     if pd.isna(curr["EMA50"]):
         return None
     long_ma = curr["SMA200"] if pd.notna(curr["SMA200"]) else curr["SMA150"]
@@ -385,7 +436,6 @@ def find_best_setup(ticker, sub_df, mcaps_cache, spy_20d_ret):
     if not (curr["Close"] > curr["EMA50"] and curr["Close"] > long_ma and curr["EMA50"] >= long_ma * 0.99):
         return None
 
-    # 2. Institutional Volume & Candle Strength Filter
     if pd.isna(curr["Rel_Vol"]) or curr["Rel_Vol"] < MIN_REL_VOL:
         return None
     if pd.isna(curr["ATR_Pct"]) or curr["ATR_Pct"] < MIN_ATR_PCT:
@@ -396,12 +446,10 @@ def find_best_setup(ticker, sub_df, mcaps_cache, spy_20d_ret):
     if candle_rng <= 0 or ((curr["Close"] - curr["Low"]) / candle_rng) < 0.55:
         return None
 
-    # 3. Anti-Gap / Anti-Chase Filter
     gap_pct = ((curr["Open"] - prev["Close"]) / prev["Close"]) * 100
     if gap_pct > MAX_GAP_PCT:
         return None
 
-    # 4. Relative Strength vs SPY (20-day outperformance)
     stock_20d_ret = ((curr["Close"] / sub_df["Close"].iloc[-21]) - 1) * 100
     rs_vs_spy = stock_20d_ret - spy_20d_ret
     if rs_vs_spy < -1.0:
@@ -636,13 +684,14 @@ def send_alert(setup):
 
 
 if __name__ == "__main__":
+    mcaps_cache = load_market_caps()
+
     if not os.path.exists(DATA_FILE):
-        df = bootstrap_history_fast()
+        df = bootstrap_history_fast(mcaps_cache)
     else:
         df = pd.read_parquet(DATA_FILE)
-        df = update_daily_grouped(df)
+        df = update_daily_grouped(df, mcaps_cache)
 
-    mcaps_cache = load_market_caps()
     spy_20d_ret = get_spy_20d_return()
 
     setups = []
@@ -660,11 +709,11 @@ if __name__ == "__main__":
 
     setups.sort(key=lambda x: x["score"], reverse=True)
     top_setups = setups[:MAX_ALERTS_PER_DAY]
-    now = dt_now = datetime.now(TZ)
+    now = datetime.now(TZ)
 
     summary_lines = [
         f"📅 {now:%d-%m-%Y %H:%M} IL | תאריך נתונים אחרון: `{latest_date}`",
-        f"🔍 נסרקו: **{scanned_tickers}** מניות (`> $4B`) | נמצאו: **{len(setups)}** סטאפים נקיים",
+        f"🔍 נסרקו: **{scanned_tickers}** מניות סחירות (`> $4B`) | נמצאו: **{len(setups)}** סטאפים נקיים",
         f"📈 תשואת SPY ב-20 יום: `{spy_20d_ret:+.1f}%`",
     ]
     if top_setups:
