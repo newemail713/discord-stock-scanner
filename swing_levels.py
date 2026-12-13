@@ -1,686 +1,621 @@
 #!/usr/bin/env python3
-"""Massive Pro Breakout Scanner -> Discord webhook (Clean Trendlines & VCP Boxes).
+"""Swing Level Scanner (Unbroken Levels • Pro $4B+ • Clean Discord Cards).
 
-Fixes why alerts stopped arriving:
-1. Removes trailing ';' syntax error at the bottom of the file.
-2. Uses yfinance directly to update daily bars reliably (even if Polygon/Massive API
-   key is expired, rate-limited, or returns empty on the current UTC date).
-3. Sends a Heartbeat / Status summary message to Discord even on days when 0 setups
-   pass the strict filters, so you ALWAYS know the bot ran successfully.
-4. Relaxes overly stacked filters slightly (e.g., allows 100+ bars instead of hard-failing
-   at 205 if history is slightly shorter, and tunes VCP/Trendline tolerances) while
-   keeping high quality (Market Cap >= $4B, >EMA50 & >SMA200, Rel Vol >= 1.35x).
+Features:
+- Scans Daily, Weekly & Monthly unbroken swing lows (Support) and swing highs (Resistance).
+- Eliminates duplicate stock rows by merging timeframes per stock (D+W+M Confluence & Daily A+).
+- 4 Protection Layers for Long & Short:
+  1. Rejection / Bounce candle filter (blocks falling knives).
+  2. Strict Breakout Trigger (> High) & Stop (< Low/Level).
+  3. Sector Breadth Guard (warns when 5+ stocks in the same sector sit on support/resistance together).
+  4. Market Cap >= $4B filter with manual review fallback.
+- Clean, isolated LTR/RTL Discord Embed cards per stock (zero text collision).
 """
+import datetime as dt
+import json
 import os
 import time
-import json
-import requests
-import pandas as pd
-import numpy as np
-import yfinance as yf
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle
-from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
-API_KEY = os.environ.get("MASSIVE_API_KEY")
-WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL")
+import pandas as pd
+import requests
+import yfinance as yf
 
-DATA_FILE = "market_data.parquet"
-MCAP_CACHE_FILE = "market_caps.json"
-MIN_MARKET_CAP = 4_000_000_000  # $4B minimum
-MIN_ATR_PCT = 1.0               # Minimum daily volatility 1.0%
-MAX_GAP_PCT = 4.0               # Block chasing huge overnight gaps > 4%
-MIN_REL_VOL = 1.35              # Institutional breakout volume >= 1.35x
-MAX_ALERTS_PER_DAY = 8          # Send only top-ranked setups
+# ---- settings ---------------------------------------------------------------
+WEBHOOK_URL = "PASTE_YOUR_SWING_LEVELS_WEBHOOK_URL_HERE"
+BOT_NAME = "SwingLevels"
+MIN_PRICE, MAX_PRICE = 5, 2000
+MIN_MCAP = 4_000_000_000        # $4B minimum market cap
+PROXIMITY_PCT = 0.65            # within 0.65% of unbroken swing level
+SWING_WINDOW = 5                # bars on each side to define a swing pivot
+MIN_WICK_OR_CLOSE = 0.45        # rejection wick >= 45% or close in favorable half
+SECTOR_CROWD_THRESHOLD = 5      # warn if >= 5 stocks from same sector cluster on levels
+SMA_TREND_PERIOD = 200
+SMA_LONG_PERIOD = 150
 NL = chr(10)
+
+CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sectors_cache.json")
 
 try:
     TZ = ZoneInfo("Asia/Jerusalem")
 except Exception:
     TZ = None
 
+SECTOR_HE = {
+    "Basic Materials": "חומרים",
+    "Communication Services": "טלקומוניקציה",
+    "Consumer Cyclical": "צריכה מחזורית",
+    "Consumer Defensive": "צריכה בסיסית",
+    "Energy": "אנרגיה",
+    "Financial Services": "פיננסים",
+    "Healthcare": "בריאות",
+    "Industrials": "תעשייה",
+    "Real Estate": "נדל\"ן",
+    "Technology": "טכנולוגיה",
+    "Utilities": "תשתיות",
+    "Unknown": "לא ידוע",
+}
 
-def get_last_trading_day():
-    today = datetime.utcnow()
-    if today.weekday() == 5:
-        today -= timedelta(days=1)
-    elif today.weekday() == 6:
-        today -= timedelta(days=2)
-    return today.strftime("%Y-%m-%d")
+TICKERS = [
+"A", "AA", "AAL", "AAOI", "AAON", "AAPL", "ABBV", "ABNB", "ABT", "ACGL",
+"ACI", "ACM", "ACN", "ADBE", "ADC", "ADI", "ADM", "ADP", "ADSK", "ADT",
+"AEE", "AEIS", "AEP", "AFG", "AFL", "AFRM", "AGCO", "AGNC", "AGO", "AHR",
+"AIG", "AIT", "AIZ", "AJG", "AKAM", "ALAB", "ALB", "ALGM", "ALGN", "ALK",
+"ALL", "ALLE", "ALLY", "ALM", "ALNY", "ALSN", "AM", "AMAT", "AMCR", "AMD",
+"AME", "AMG", "AMGN", "AMH", "AMKR", "AMP", "AMT", "AMTM", "AMZN", "AN",
+"ANET", "ANT", "AON", "AOS", "APA", "APD", "APG", "APH", "APLD", "APO",
+"APP", "APPF", "APTV", "AR", "ARE", "ARES", "ARMK", "ARW", "ARWR", "AS",
+"ASND", "ASTS", "ATI", "ATO", "ATR", "AU", "AUGO", "AUR", "AVAV", "AVGO",
+"AVT", "AVTR", "AVY", "AWI", "AWK", "AXON", "AXP", "AXS", "AXSM", "AXTA",
+"AYI", "AZO", "BA", "BAC", "BAH", "BALL", "BAM", "BAX", "BBIO", "BBWI",
+"BBY", "BC", "BDX", "BE", "BEN", "BEPC", "BF.B", "BFAM", "BG",
+"BHF", "BIIB", "BILL", "BIO", "BIRK", "BJ", "BKNG", "BKR", "BLDR", "BLK",
+"BLSH", "BMNR", "BMRN", "BMY", "BNY", "BOKF", "BR", "BRK.B", "BRKR", "BRO",
+"BROS", "BRX", "BSX", "BSY", "BURL", "BWA", "BWXT", "BX", "BXP", "BYD",
+"C", "CACC", "CACI", "CAG", "CAH", "CAI", "CAR", "CARR", "CART", "CASY",
+"CAT", "CAVA", "CB", "CBC", "CBOE", "CBRE", "CBSH", "CCC", "CCI", "CCK",
+"CCL", "CDE", "CDNS", "CDW", "CE", "CEG", "CELH", "CF", "CFG", "CFR",
+"CG", "CGNX", "CHD", "CHDN", "CHE", "CHH", "CHRD", "CHRW", "CHTR", "CHWY",
+"CHYM", "CI", "CIEN", "CINF", "CL", "CLF", "CLH", "CLX", "CMCSA", "CME",
+"CMG", "CMI", "CMS", "CNA", "CNC", "CNH", "CNM", "CNP", "COF", "COHR",
+"COIN", "COKE", "COLB", "COLD", "COLM", "COO", "COP", "COR", "CORT", "COST",
+"CPAY", "CPB", "CPNG", "CPRT", "CPT", "CR", "CRBG", "CRCL", "CRDO", "CRH",
+"CRL", "CROX", "CRS", "CRUS", "CRWD", "CRWV", "CSCO", "CSGP", "CSL", "CSX",
+"CTAS", "CTSH", "CTVA", "CUBE", "CUZ", "CVNA", "CVS", "CVX", "CW", "CWEN",
+"CZR", "D", "DAL", "DAR", "DASH", "DBX", "DCI", "DD", "DDOG", "DDS",
+"DE", "DECK", "DELL", "DG", "DHI", "DHR", "DINO", "DKNG", "DKS", "DLB",
+"DLR", "DLTR", "DOC", "DOCN", "DOCS", "DOCU", "DOV", "DOW", "DOX", "DPC",
+"DPZ", "DRI", "DRS", "DT", "DTE", "DTM", "DUK", "DUOL", "DVA", "DVN",
+"DXCM", "DY", "EBAY", "ECG", "ECHO", "ECL", "ED", "EEFT", "EFX", "EG",
+"EGP", "EHC", "EIX", "EL", "ELAN", "ELF", "ELS", "ELV", "EME", "EMN",
+"EMR", "ENPH", "ENSG", "ENTG", "EOG", "EPAM", "EPR", "EQH", "EQIX", "EQT",
+"ES", "ESAB", "ESI", "ESS", "ESTC", "ETN", "ETR", "ETSY", "EVR", "EVRG",
+"EW", "EWBC", "EXC", "EXE", "EXEL", "EXLS", "EXP", "EXPD", "EXPE", "EXR",
+"F", "FAF", "FANG", "FAST", "FBIN", "FCN", "FCNCA", "FCX", "FDS", "FDX",
+"FE", "FERG", "FFIV", "FHB", "FHN", "FICO", "FIG", "FIGR", "FIS",
+"FISV", "FITB", "FIVE", "FIX", "FLEX", "FLS", "FLUT", "FN", "FNB", "FND",
+"FNF", "FORM", "FOXA", "FPS", "FR", "FRHC", "FRMI", "FRPT", "FRT",
+"FRVO", "FSLR", "FTAI", "FTNT", "FTV", "FWONA", "G", "GAP", "GD",
+"GDDY", "GE", "GEHC", "GEN", "GEV", "GFL", "GFS", "GGG", "GH", "GILD",
+"GIS", "GL", "GLPI", "GLW", "GLXY", "GM", "GME", "GMED", "GNRC", "GNTX",
+"GOOG", "GOOGL", "GPC", "GPK", "GPN", "GRMN", "GS", "GSAT", "GTES", "GTLB",
+"GWRE", "GXO", "H", "HAL", "HALO", "HAS", "HAYW", "HBAN", "HCA", "HD",
+"HEI", "HHH", "HIG", "HII", "HL", "HLI", "HLNE", "HLT", "HON",
+"HPE", "HPQ", "HR", "HRB", "HRL", "HST", "HSY", "HUBB", "HUBS",
+"HUM", "HWM", "HXL", "IBKR", "IBM", "ICE", "IDA", "IDXX", "IESC", "IEX",
+"IFF", "ILMN", "INCY", "INGM", "INGR", "INSM", "INTC", "INTU", "INVH",
+"IONQ", "IONS", "IP", "IPGP", "IQV", "IR", "IRDM", "IREN", "IRM", "ISRG",
+"IT", "ITT", "ITW", "IVZ", "J", "JAN", "JAZZ", "JBHT", "JBL", "JBS",
+"JCI", "JEF", "JHX", "JKHY", "JLL", "JNJ", "JPM", "KBR", "KD",
+"KDP", "KEX", "KEY", "KEYS", "KHC", "KIM", "KKR", "KLAC", "KMB", "KMI",
+"KMX", "KNSL", "KNX", "KO", "KR", "KRC", "KRMN", "KTOS", "KVUE", "KVYO",
+"L", "LAD", "LAMR", "LAZ", "LBRDA", "LBTYA", "LDOS", "LEA",
+"LECO", "LEN", "LFUS", "LH", "LHX", "LII", "LIN", "LINE", "LITE",
+"LKQ", "LLY", "LLYVA", "LMT", "LNC", "LNG", "LNT", "LOAR", "LOPE",
+"LOW", "LPLA", "LPX", "LRCX", "LSCC", "LSTR", "LULU", "LVS", "LW", "LYB",
+"LYFT", "LYV", "M", "MA", "MAA", "MANH", "MAR", "MAS", "MAT",
+"MCD", "MCHP", "MCK", "MCO", "MDB", "MDGL", "MDLN", "MDLZ", "MDT", "MDU",
+"MEDP", "MET", "META", "MGM", "MHK", "MIDD", "MKC", "MKL", "MKSI",
+"MKTX", "MLM", "MMM", "MNST", "MO", "MOD", "MOH", "MORN", "MOS", "MP",
+"MPC", "MPT", "MPWR", "MRK", "MRNA", "MRP", "MRSH", "MRVL", "MS", "MSA",
+"MSFT", "MSI", "MSM", "MSTR", "MTB", "MTCH", "MTD", "MTDR", "MTG", "MTSI",
+"MTZ", "MU", "NBIX", "NCLH", "NDAQ", "NDSN", "NEE", "NEM", "NET", "NEU",
+"NFG", "NFLX", "NI", "NKE", "NLY", "NOC", "NRG", "NSC", "NTRA", "NTRS",
+"NUE", "NVDA", "NVR", "NVST", "NWL", "NXPI", "NYT", "O", "OC", "ODFL",
+"OGE", "OGN", "OHI", "OKE", "OKTA", "OLED", "OLLI", "OLN", "OMC", "OMF",
+"ON", "ONB", "ONTO", "ORCL", "ORI", "ORLY", "OSK", "OTIS", "OVV", "OWL",
+"OXY", "OZK", "P", "PAG", "PANW", "PATH", "PAYC", "PAYX", "PB", "PBF",
+"PCAR", "PCG", "PCOR", "PCTY", "PEG", "PEGA", "PEN", "PENN", "PEP", "PFE",
+"PFG", "PFGC", "PG", "PGR", "PH", "PHM", "PII", "PINC", "PINS", "PKG",
+"PLAB", "PLD", "PLNT", "PLTR", "PM", "PNC", "PNFP", "PNR", "PNW", "PODD",
+"POOL", "POST", "PPC", "PPG", "PPL", "PR", "PRGO", "PRI", "PRU", "PSA",
+"PSN", "PSX", "PTC", "PTEN", "PWR", "PYPL", "QCOM", "QDEL", "QGEN", "QRVO",
+"QS", "QSR", "R", "RACE", "RARE", "RBA", "RBC", "RBLX", "RCL", "RDDT",
+"RDN", "REG", "REGN", "REXR", "RF", "RGA", "RGEN", "RH", "RHI", "RHP",
+"RIG", "RIVN", "RJF", "RL", "RLI", "RMD", "RNG", "RNR", "ROIV", "ROK",
+"ROKU", "ROL", "ROP", "ROST", "RPM", "RRC", "RRX", "RS", "RSG", "RTX",
+"RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC", "SAM", "SARO", "SBAC", "SBUX",
+"SCCO", "SCHL", "SCHW", "SCI", "SEB", "SEIC", "SF", "SFM", "SGI", "SHC",
+"SHEL", "SHW", "SIRI", "SITE", "SJM", "SLB", "SLG", "SLGN", "SLM", "SM",
+"SMCI", "SMG", "SNA", "SNDR", "SNOW", "SNPS", "SNX", "SO", "SOFI", "SON",
+"SPCX", "SPG", "SPGI", "SPOT", "SPSC", "SR", "SRPT", "SSB", "SSD", "SSNC",
+"ST", "STAG", "STE", "STLA", "STLD", "STM", "STT", "STWD", "STX", "STZ",
+"SUI", "SUN", "SW", "SWK", "SWKS", "SYF", "SYK", "SYY", "T", "TAP",
+"TDC", "TDG", "TDY", "TEAM", "TEL", "TEM", "TER", "TFC", "TFX",
+"TGT", "THC", "THG", "THO", "TIGO", "TKO", "TKR", "TLN", "TMO", "TMUS",
+"TNL", "TOST", "TPG", "TPL", "TPR", "TREX", "TRGP", "TRMB", "TRN", "TRNO",
+"TROW", "TRU", "TRV", "TSCO", "TSLA", "TSN", "TT", "TTD", "TTEK", "TTWO",
+"TW", "TWLO", "TXN", "TXRH", "TXT", "TYL", "U", "UAL", "UBER", "UDR",
+"UE", "UHAL", "UHS", "UI", "UL", "ULTA", "UNH", "UNM", "UNP",
+"UPS", "URI", "USB", "USFD", "UTHR", "V", "VAC", "VAL", "VEEV", "VFC",
+"VICI", "VIK", "VIRT", "VLO", "VMC", "VMI", "VNO", "VNOM", "VNT", "VOYA",
+"VRSK", "VRSN", "VRT", "VRTX", "VST", "VTR", "VTRS", "VVV", "VZ", "W",
+"WAB", "WAL", "WAT", "WBD", "WBS", "WCC", "WCN", "WDAY", "WDC", "WEC",
+"WELL", "WEN", "WERN", "WEX", "WFC", "WFG", "WFRD", "WH", "WHR", "WING",
+"WK", "WLK", "WM", "WMB", "WMS", "WMT", "WOLF", "WOOF", "WPC", "WRB",
+"WSC", "WSM", "WSO", "WST", "WTFC", "WTM", "WTRG", "WTS", "WTW", "WU",
+"WWD", "WY", "WYNN", "XEL", "XOM", "XPO", "XRAY", "XYL", "XYZ", "YETI",
+"YUM", "Z", "ZBH", "ZBRA", "ZION", "ZM", "ZS", "ZTS", "ZWS",
+"CRM", "NOW", "NTAP", "DIS", "TJX", "SRE", "AVB", "EQR", "HOLX",
+"TSM", "ASML", "ARM", "SAP", "SHOP", "SONY", "MELI", "NU", "SE", "GRAB",
+"NVO", "AZN", "NVS", "SNY", "TM", "BABA", "PDD", "JD", "BIDU", "NIO",
+"XPEV", "LI", "HOOD", "HIMS", "NBIS", "SOUN", "UPST", "RKLB", "OKLO",
+"CCJ", "UEC", "JOBY", "ACHR", "MARA", "RIOT", "CLSK"
+]
 
 
-def load_market_caps():
-    if os.path.exists(MCAP_CACHE_FILE):
-        try:
-            with open(MCAP_CACHE_FILE, "r") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
+# ---- helpers ----------------------------------------------------------------
+def yahoo(t):
+    return t.replace(".", "-")
 
 
-def save_market_caps(mcaps):
-    with open(MCAP_CACHE_FILE, "w") as f:
-        json.dump(mcaps, f)
+def download(tickers, interval, period, chunk=100):
+    frames = []
+    for i in range(0, len(tickers), chunk):
+        part = [yahoo(t) for t in tickers[i:i + chunk]]
+        if len(part) == 1:
+            part.append("SPY")
+        frames.append(yf.download(part, period=period, interval=interval, group_by="ticker",
+                                  auto_adjust=False, progress=False, threads=True))
+    return pd.concat(frames, axis=1)
 
 
-def get_market_cap(ticker, mcaps_cache):
-    if ticker in mcaps_cache and mcaps_cache[ticker] > 0:
-        return mcaps_cache[ticker]
+def get(data, sym):
     try:
-        yf_t = ticker.replace(".", "-")
-        tk = yf.Ticker(yf_t)
-        info = getattr(tk, "fast_info", None)
-        mcap = getattr(info, "market_cap", None) if info else None
-        if not mcap:
-            mcap = (tk.info or {}).get("marketCap")
-        if mcap is not None and float(mcap) > 0:
-            mcaps_cache[ticker] = float(mcap)
+        return data[sym].dropna()
+    except KeyError:
+        return None
+
+
+def load_sectors(tickers):
+    try:
+        with open(CACHE, encoding="utf-8") as f:
+            cache = json.load(f)
+    except Exception:
+        cache = {}
+    missing = [t for t in tickers if t not in cache]
+    if missing:
+        def fetch(t):
+            try:
+                return t, yf.Ticker(yahoo(t)).info.get("sector")
+            except Exception:
+                return t, None
+
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            for t, sec in ex.map(fetch, missing):
+                if sec:
+                    cache[t] = sec
+        try:
+            with open(CACHE, "w", encoding="utf-8") as f:
+                json.dump(cache, f)
+        except Exception:
+            pass
+    return cache
+
+
+def get_market_cap(ticker):
+    try:
+        tk = yf.Ticker(yahoo(ticker))
+        mcap = getattr(tk.fast_info, "market_cap", None)
+        if mcap and mcap > 0:
             return float(mcap)
+        info = tk.info
+        mcap = info.get("marketCap")
+        return float(mcap) if mcap and mcap > 0 else None
     except Exception:
-        pass
-    return None
-
-
-def get_spy_20d_return():
-    try:
-        spy = yf.download("SPY", period="2mo", interval="1d", progress=False)
-        if isinstance(spy.columns, pd.MultiIndex):
-            spy = spy.xs("SPY", axis=1, level=1)
-        close = spy["Close"].dropna()
-        if len(close) >= 21:
-            return float((close.iloc[-1] / close.iloc[-21] - 1) * 100)
-    except Exception:
-        pass
-    return 0.0
-
-
-def get_active_us_tickers():
-    if API_KEY:
-        for days_back in range(0, 6):
-            check_date = (datetime.utcnow() - timedelta(days=days_back)).strftime("%Y-%m-%d")
-            url = f"https://api.polygon.io/v2/aggs/grouped/locale/us/market/stocks/{check_date}?adjusted=true&apiKey={API_KEY}"
-            try:
-                res = requests.get(url, timeout=15).json()
-                if "results" in res and len(res["results"]) > 1000:
-                    tickers = []
-                    for bar in res["results"]:
-                        t = bar.get("T", "")
-                        if t.isalpha() and len(t) <= 5 and bar.get("c", 0) >= 5.0 and bar.get("v", 0) >= 500000:
-                            tickers.append(t)
-                    return sorted(list(set(tickers)))
-            except Exception:
-                pass
-    return [
-        "AAPL", "MSFT", "NVDA", "TSLA", "AMD", "META", "AMZN", "GOOGL", "PLTR", "COIN",
-        "AVGO", "NFLX", "CRM", "ORCL", "UBER", "ABNB", "SNOW", "PANW", "CRWD", "NOW",
-        "JPM", "GS", "MS", "V", "MA", "UNH", "LLY", "XOM", "CVX", "CAT", "GE", "BA"
-    ]
-
-
-def bootstrap_history_fast():
-    tickers = get_active_us_tickers()
-    print(f"Bootstrapping history for {len(tickers)} liquid US stocks...")
-    all_rows = []
-    chunk_size = 250
-    for i in range(0, len(tickers), chunk_size):
-        chunk = tickers[i:i + chunk_size]
-        data = yf.download(chunk, period="1y", interval="1d", group_by="ticker", threads=True, progress=False)
-        for t in chunk:
-            try:
-                sub = data[t].dropna(subset=["Close"]) if len(chunk) > 1 else data.dropna(subset=["Close"])
-                for dt_idx, row in sub.iterrows():
-                    all_rows.append({
-                        "Ticker": t,
-                        "Date": dt_idx.strftime("%Y-%m-%d"),
-                        "Open": round(float(row["Open"]), 4),
-                        "High": round(float(row["High"]), 4),
-                        "Low": round(float(row["Low"]), 4),
-                        "Close": round(float(row["Close"]), 4),
-                        "Volume": int(row["Volume"])
-                    })
-            except Exception:
-                continue
-    df = pd.DataFrame(all_rows)
-    if not df.empty:
-        df.to_parquet(DATA_FILE, index=False)
-    return df
-
-
-def update_via_yfinance(df):
-    """Reliable fallback update using yfinance 5d bars when Polygon API is unavailable."""
-    tickers = sorted(df["Ticker"].unique().tolist())
-    if not tickers:
-        return bootstrap_history_fast()
-
-    print(f"Updating {len(tickers)} tickers via yfinance fallback...")
-    all_new = []
-    chunk_size = 250
-    for i in range(0, len(tickers), chunk_size):
-        chunk = tickers[i:i + chunk_size]
-        try:
-            data = yf.download(chunk, period="5d", interval="1d", group_by="ticker", threads=True, progress=False)
-        except Exception:
-            continue
-        for t in chunk:
-            try:
-                sub = data[t].dropna(subset=["Close"]) if len(chunk) > 1 else data.dropna(subset=["Close"])
-                for dt_idx, row in sub.iterrows():
-                    all_new.append({
-                        "Ticker": t,
-                        "Date": dt_idx.strftime("%Y-%m-%d"),
-                        "Open": round(float(row["Open"]), 4),
-                        "High": round(float(row["High"]), 4),
-                        "Low": round(float(row["Low"]), 4),
-                        "Close": round(float(row["Close"]), 4),
-                        "Volume": int(row["Volume"])
-                    })
-            except Exception:
-                continue
-
-    if all_new:
-        df = pd.concat([df, pd.DataFrame(all_new)], ignore_index=True)
-        df.drop_duplicates(subset=["Ticker", "Date"], keep="last", inplace=True)
-        df = df.sort_values("Date").groupby("Ticker").tail(250).reset_index(drop=True)
-        df.to_parquet(DATA_FILE, index=False)
-    return df
-
-
-def update_daily_grouped(df):
-    target_date = get_last_trading_day()
-    if target_date in df["Date"].values:
-        return df
-
-    polygon_ok = False
-    if API_KEY:
-        try:
-            url = f"https://api.polygon.io/v2/aggs/grouped/locale/us/market/stocks/{target_date}?adjusted=true&apiKey={API_KEY}"
-            res = requests.get(url, timeout=15).json()
-            if "results" in res and len(res["results"]) > 500:
-                existing_tickers = set(df["Ticker"].unique())
-                new_rows = []
-                for bar in res["results"]:
-                    t = bar.get("T", "")
-                    if t in existing_tickers or (t.isalpha() and len(t) <= 5 and bar.get("c", 0) >= 5.0 and bar.get("v", 0) >= 500000):
-                        new_rows.append({
-                            "Ticker": t,
-                            "Date": target_date,
-                            "Open": bar["o"],
-                            "High": bar["h"],
-                            "Low": bar["l"],
-                            "Close": bar["c"],
-                            "Volume": bar["v"]
-                        })
-                if new_rows:
-                    df = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
-                    df.drop_duplicates(subset=["Ticker", "Date"], keep="last", inplace=True)
-                    df = df.sort_values("Date").groupby("Ticker").tail(250).reset_index(drop=True)
-                    df.to_parquet(DATA_FILE, index=False)
-                    polygon_ok = True
-        except Exception as e:
-            print(f"Polygon update failed ({e}), switching to yfinance...")
-
-    if not polygon_ok:
-        df = update_via_yfinance(df)
-    return df
-
-
-def calculate_indicators(sub_df):
-    sub_df = sub_df.sort_values("Date").copy()
-    sub_df["EMA50"] = sub_df["Close"].ewm(span=50, adjust=False).mean()
-    sub_df["SMA150"] = sub_df["Close"].rolling(150).mean()
-    sub_df["SMA200"] = sub_df["Close"].rolling(200).mean()
-    sub_df["Vol_SMA20"] = sub_df["Volume"].rolling(20).mean()
-    sub_df["Rel_Vol"] = sub_df["Volume"] / sub_df["Vol_SMA20"]
-
-    high_low = sub_df["High"] - sub_df["Low"]
-    high_close = np.abs(sub_df["High"] - sub_df["Close"].shift())
-    low_close = np.abs(sub_df["Low"] - sub_df["Close"].shift())
-    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
-    sub_df["ATR"] = tr.rolling(14).mean()
-    sub_df["ATR_Pct"] = (sub_df["ATR"] / sub_df["Close"]) * 100
-    return sub_df
-
-
-def generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop, target, trend_coords=None, box_span=None):
-    plot_df = plot_df.reset_index(drop=True).copy()
-    n = len(plot_df)
-    curr = plot_df.iloc[-1]
-    prev = plot_df.iloc[-2]
-    daily_chg = ((curr["Close"] - prev["Close"]) / prev["Close"]) * 100
-
-    fig = plt.figure(figsize=(11, 7.2), facecolor="#0b0e14")
-    ax = fig.add_axes([0.04, 0.10, 0.88, 0.72], facecolor="#0f131a")
-
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-
-    ax.grid(True, color="#1c222e", linestyle="-", linewidth=0.7)
-    ax.set_axisbelow(True)
-
-    fig.text(0.04, 0.935, "MASSIVE PRO SCANNER  •  EMA50 (Blue)  |  SMA200 (Orange)", color="#7e8899", fontsize=9, fontweight="bold")
-    fig.text(0.04, 0.892, ticker, color="#ffffff", fontsize=22, fontweight="bold")
-    fig.text(0.04 + len(ticker) * 0.022, 0.895, "Daily", color="#6d78c9", fontsize=12, fontweight="bold")
-
-    price_str = f"${curr['Close']:.2f}"
-    fig.text(0.04, 0.848, price_str, color="#ffffff", fontsize=16, fontweight="bold")
-
-    chg_color = "#26a69a" if daily_chg >= 0 else "#ef5350"
-    chg_bg = "#132e2b" if daily_chg >= 0 else "#33191c"
-    chg_sign = "+" if daily_chg >= 0 else ""
-    fig.text(
-        0.04 + len(price_str) * 0.0155, 0.851, f" {chg_sign}{daily_chg:.2f}% ",
-        color=chg_color, fontsize=10, fontweight="bold",
-        bbox=dict(boxstyle="round,pad=0.3", facecolor=chg_bg, edgecolor="none")
-    )
-
-    fig.text(
-        0.92, 0.90, f"  {pattern_en.title()} Breakout  ",
-        color="#e0e6f0", fontsize=10.5, fontweight="bold", ha="right",
-        bbox=dict(boxstyle="round,pad=0.45", facecolor="#171c26", edgecolor="#2a3242", linewidth=1)
-    )
-
-    if box_span is not None:
-        bx_start, bx_end = box_span
-        box_rect = Rectangle(
-            (bx_start - 0.4, support), (bx_end - bx_start + 0.8), (resistance - support),
-            facecolor="#2962ff", edgecolor="#2962ff", alpha=0.10, linewidth=1.0, zorder=1
-        )
-        ax.add_patch(box_rect)
-
-    if "EMA50" in plot_df.columns and plot_df["EMA50"].notna().any():
-        ax.plot(range(n), plot_df["EMA50"], color="#29b6f6", linewidth=1.2, alpha=0.85, zorder=2)
-    if "SMA200" in plot_df.columns and plot_df["SMA200"].notna().any():
-        ax.plot(range(n), plot_df["SMA200"], color="#ffa726", linewidth=1.3, alpha=0.85, zorder=2)
-
-    for i, row in plot_df.iterrows():
-        c = "#26a69a" if row["Close"] >= row["Open"] else "#ef5350"
-        ax.plot([i, i], [row["Low"], row["High"]], color=c, linewidth=1.0, zorder=3)
-        body_bottom = min(row["Open"], row["Close"])
-        body_height = max(abs(row["Close"] - row["Open"]), (plot_df["High"].max() - plot_df["Low"].min()) * 0.002)
-        rect = Rectangle((i - 0.32, body_bottom), 0.64, body_height, facecolor=c, edgecolor=c, zorder=4)
-        ax.add_patch(rect)
-
-    ax_vol = ax.twinx()
-    ax_vol.set_ylim(0, plot_df["Volume"].max() * 4.5)
-    ax_vol.axis("off")
-    vol_colors = ["#1b4d47" if r["Close"] >= r["Open"] else "#522226" for _, r in plot_df.iterrows()]
-    ax_vol.bar(range(n), plot_df["Volume"], color=vol_colors, width=0.6, alpha=0.55, zorder=1)
-
-    levels = [
-        ("TGT", target, "#ab47bc", "#26142b"),
-        ("BRK", resistance, "#26a69a", "#122b28"),
-        ("STP", stop, "#ef5350", "#2e161b"),
-    ]
-
-    used_y = []
-    y_span = max(plot_df["High"].max(), target) - min(plot_df["Low"].min(), stop)
-
-    for label, lvl, col, bg_col in levels:
-        ax.axhline(lvl, color=col, linestyle="--", linewidth=0.95, alpha=0.8, zorder=2)
-        display_y = lvl
-        for uy in used_y:
-            if abs(display_y - uy) < y_span * 0.045:
-                display_y -= y_span * 0.048
-        used_y.append(display_y)
-        ax.text(
-            1.5, display_y, f" {label} {lvl:.2f} ",
-            color=col, fontsize=8.5, fontweight="bold", va="center", ha="left", zorder=6,
-            bbox=dict(boxstyle="round,pad=0.25", facecolor=bg_col, edgecolor=col, linewidth=0.8)
-        )
-
-    if trend_coords:
-        (x1, y1), (x2, y2) = trend_coords
-        ax.plot([x1, x2], [y1, y2], color="#ffd54f", linestyle="-", linewidth=1.6, zorder=5)
-
-    ax.yaxis.tick_right()
-    ax.tick_params(axis="y", colors="#6e7787", labelsize=9, length=0)
-    ax.set_xlim(-1, n + 2)
-
-    all_y_vals = [plot_df["Low"].min(), plot_df["High"].max(), stop, resistance, target]
-    y_min = min(all_y_vals) * 0.96
-    y_max = max(all_y_vals) * 1.03
-    ax.set_ylim(y_min, y_max)
-
-    tick_indices = np.linspace(4, n - 5, 6, dtype=int)
-    tick_labels = [datetime.strptime(plot_df.loc[idx, "Date"], "%Y-%m-%d").strftime("%b %d") for idx in tick_indices]
-    ax.set_xticks(tick_indices)
-    ax.set_xticklabels(tick_labels, color="#6e7787", fontsize=9)
-    ax.tick_params(axis="x", length=0, pad=8)
-
-    fig.text(
-        0.5, 0.03,
-        f"MASSIVE PRO SCANNER  •  CLEAN BREAKOUTS ONLY  •  {curr['Date']} IL",
-        color="#555e6e", fontsize=8.5, ha="center", fontweight="bold"
-    )
-
-    plt.savefig("chart.png", dpi=160, facecolor="#0b0e14")
-    plt.close(fig)
+        return None
 
 
 def format_mcap(mcap):
-    if mcap is None or mcap <= 0:
-        return "Manual Check"
+    if mcap is None:
+        return "Unverified MCap"
     if mcap >= 1e12:
         return f"${mcap / 1e12:.2f}T"
     return f"${mcap / 1e9:.1f}B"
 
 
-def find_best_setup(ticker, sub_df, mcaps_cache, spy_20d_ret):
-    if len(sub_df) < 120:
+def find_unbroken_swing_low(df, w=SWING_WINDOW):
+    """Finds the nearest unbroken swing low below or near current price."""
+    if len(df) < 2 * w + 5:
         return None
+    lows = df["Low"].values
+    closes = df["Close"].values
+    cur_close = float(closes[-1])
+    cur_low = float(lows[-1])
 
-    curr = sub_df.iloc[-1]
-    prev = sub_df.iloc[-2]
+    best_lvl = None
+    best_dist = 999.0
 
-    # 1. Uptrend Filter: Above EMA50 and SMA200 (if 200 bars exist, else SMA150)
-    if pd.isna(curr["EMA50"]):
-        return None
-    long_ma = curr["SMA200"] if pd.notna(curr["SMA200"]) else curr["SMA150"]
-    if pd.isna(long_ma):
-        return None
-    if not (curr["Close"] > curr["EMA50"] and curr["Close"] > long_ma and curr["EMA50"] >= long_ma * 0.99):
-        return None
-
-    # 2. Institutional Volume & Candle Strength Filter
-    if pd.isna(curr["Rel_Vol"]) or curr["Rel_Vol"] < MIN_REL_VOL:
-        return None
-    if pd.isna(curr["ATR_Pct"]) or curr["ATR_Pct"] < MIN_ATR_PCT:
-        return None
-    if curr["Close"] <= curr["Open"]:
-        return None
-    candle_rng = curr["High"] - curr["Low"]
-    if candle_rng <= 0 or ((curr["Close"] - curr["Low"]) / candle_rng) < 0.55:
-        return None
-
-    # 3. Anti-Gap / Anti-Chase Filter
-    gap_pct = ((curr["Open"] - prev["Close"]) / prev["Close"]) * 100
-    if gap_pct > MAX_GAP_PCT:
-        return None
-
-    # 4. Relative Strength vs SPY (20-day outperformance)
-    stock_20d_ret = ((curr["Close"] / sub_df["Close"].iloc[-21]) - 1) * 100
-    rs_vs_spy = stock_20d_ret - spy_20d_ret
-    if rs_vs_spy < -1.0:
-        return None
-
-    mcap = get_market_cap(ticker, mcaps_cache)
-    if mcap is not None and mcap < MIN_MARKET_CAP:
-        return None
-
-    # ---- PATTERN A: VCP / Tight Darvas Box Breakout ----
-    max_lookback = min(75, len(sub_df) - 1)
-    candidate_windows = [w for w in [15, 25, 35, 50, 65] if w <= max_lookback]
-
-    best_box = None
-    for w in candidate_windows:
-        box_df = sub_df.iloc[-(w + 1):-1]
-        box_high = float(box_df["High"].max())
-        box_low = float(box_df["Low"].min())
-        box_range_pct = ((box_high - box_low) / box_low) * 100
-
-        if box_range_pct > 16.0:
-            continue
-
-        pct_above = ((curr["Close"] - box_high) / box_high) * 100
-        if not (prev["Close"] <= box_high and 0.05 <= pct_above <= 4.5):
-            continue
-
-        floor_70 = box_low + 0.25 * (box_high - box_low)
-        meat_ratio = (box_df["Close"] >= floor_70).mean()
-        if meat_ratio < 0.60:
-            continue
-
-        recent_5_rng = ((box_df["High"].tail(5) - box_df["Low"].tail(5)) / box_df["Close"].tail(5)).mean()
-        early_rng = ((box_df["High"].iloc[:-5] - box_df["Low"].iloc[:-5]) / box_df["Close"].iloc[:-5]).mean()
-        if early_rng > 0 and recent_5_rng > early_rng * 1.15:
-            continue
-
-        best_box = (w, box_high, box_low, box_range_pct, recent_5_rng / early_rng if early_rng > 0 else 1.0)
-
-    if best_box is not None:
-        w, box_high, box_low, box_range_pct, tightness = best_box
-        stop_lvl = float(sub_df.iloc[-6:-1]["Low"].min())
-        if stop_lvl >= curr["Close"] * 0.985:
-            stop_lvl = box_low
-        risk = curr["Close"] - stop_lvl
-        if risk <= 0:
-            return None
-
-        measured_target = box_high + (box_high - box_low)
-        target_lvl = max(measured_target, curr["Close"] + 2.5 * risk)
-        rr = (target_lvl - curr["Close"]) / risk
-
-        plot_df = sub_df.tail(140).reset_index(drop=True)
-        bx_end = len(plot_df) - 2
-        bx_start = max(0, bx_end - w + 1)
-
-        score = (curr["Rel_Vol"] * 20) + (rs_vs_spy * 1.5) + ((16.0 - box_range_pct) * 2.0) + (rr * 5)
-        return {
-            "score": score,
-            "ticker": ticker,
-            "pattern_he": "פריצת התכנסות VCP / בוקס הדוק",
-            "pattern_en": "VCP / TIGHT BOX",
-            "plot_df": plot_df,
-            "resistance": box_high,
-            "support": box_low,
-            "stop": stop_lvl,
-            "target": target_lvl,
-            "mcap": mcap,
-            "rs_spy": rs_vs_spy,
-            "extra_label": "Box / Tight",
-            "extra_val": f"{box_range_pct:.1f}% ({w}d)  •  VCP {tightness:.2f}x",
-            "trend_coords": None,
-            "box_span": (bx_start, bx_end),
-        }
-
-    # ---- PATTERN B: Clean Unbroken Descending Trendline Breakout ----
-    recent = sub_df.tail(65).reset_index(drop=True)
-    search_window = recent.iloc[:-10]
-    peak_idx = int(search_window["High"].idxmax())
-    peak_price = float(recent.loc[peak_idx, "High"])
-
-    if ((peak_price - curr["Close"]) / curr["Close"]) * 100 > 20.0:
-        return None
-
-    mid_df = recent.iloc[peak_idx + 4:-2]
-    if len(mid_df) >= 4:
-        valid_slopes = []
-        for idx, row in mid_df.iterrows():
-            s = (float(row["High"]) - peak_price) / (idx - peak_idx)
-            if s >= 0:
+    for i in range(len(df) - w - 2, w - 1, -1):
+        cand = float(lows[i])
+        if cand == float(lows[i - w:i + w + 1].min()):
+            # Check that no subsequent daily close broke cleanly below this swing low
+            subsequent_closes = closes[i + 1:]
+            if len(subsequent_closes) > 0 and float(subsequent_closes.min()) < cand * 0.996:
                 continue
-            broken = False
-            for check_i in range(peak_idx + 1, len(recent) - 1):
-                line_val = peak_price + s * (check_i - peak_idx)
-                if float(recent.loc[check_i, "Close"]) > line_val * 1.003:
-                    broken = True
-                    break
-            if not broken:
-                valid_slopes.append((s, int(idx)))
-
-        if valid_slopes:
-            best_slope, touch_idx = max(valid_slopes, key=lambda x: x[0])
-            curr_idx = len(recent) - 1
-            trend_res = peak_price + best_slope * (curr_idx - peak_idx)
-            prev_res = peak_price + best_slope * (curr_idx - 1 - peak_idx)
-            pct_above = ((curr["Close"] - trend_res) / trend_res) * 100
-
-            if prev["Close"] <= prev_res and 0.05 <= pct_above <= 4.5:
-                bars_count = curr_idx - peak_idx
-                support_lvl = float(recent.iloc[peak_idx:]["Low"].min())
-                stop_lvl = float(recent.iloc[-6:-1]["Low"].min())
-                if stop_lvl >= curr["Close"] * 0.985:
-                    stop_lvl = support_lvl
-                risk = curr["Close"] - stop_lvl
-                if risk <= 0:
-                    return None
-
-                target_lvl = max(peak_price, curr["Close"] + 2.5 * risk)
-                rr = (target_lvl - curr["Close"]) / risk
-
-                plot_df = sub_df.tail(140).reset_index(drop=True)
-                offset = len(plot_df) - len(recent)
-                trend_coords = [(peak_idx + offset, peak_price), (curr_idx + offset, trend_res)]
-
-                score = (curr["Rel_Vol"] * 20) + (rs_vs_spy * 1.5) + (rr * 5)
-                return {
-                    "score": score,
-                    "ticker": ticker,
-                    "pattern_he": "פריצת קו מגמה נקי (ללא שבירות)",
-                    "pattern_en": "CLEAN TRENDLINE",
-                    "plot_df": plot_df,
-                    "resistance": trend_res,
-                    "support": support_lvl,
-                    "stop": stop_lvl,
-                    "target": target_lvl,
-                    "mcap": mcap,
-                    "rs_spy": rs_vs_spy,
-                    "extra_label": "Trend Span",
-                    "extra_val": f"{bars_count} bars  •  RS vs SPY +{rs_vs_spy:.1f}%",
-                    "trend_coords": trend_coords,
-                    "box_span": None,
-                }
-
-    return None
+            dist_pct = abs(cur_close - cand) / cand * 100
+            touch_pct = abs(cur_low - cand) / cand * 100
+            if min(dist_pct, touch_pct) <= PROXIMITY_PCT and dist_pct < best_dist:
+                best_dist = dist_pct
+                best_lvl = cand
+    return best_lvl
 
 
-def post_discord_json(payload):
-    if not WEBHOOK_URL:
-        print("WEBHOOK_URL is not set!")
-        return
-    r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
-    r.raise_for_status()
+def find_unbroken_swing_high(df, w=SWING_WINDOW):
+    """Finds the nearest unbroken swing high above or near current price."""
+    if len(df) < 2 * w + 5:
+        return None
+    highs = df["High"].values
+    closes = df["Close"].values
+    cur_close = float(closes[-1])
+    cur_high = float(highs[-1])
+
+    best_lvl = None
+    best_dist = 999.0
+
+    for i in range(len(df) - w - 2, w - 1, -1):
+        cand = float(highs[i])
+        if cand == float(highs[i - w:i + w + 1].max()):
+            subsequent_closes = closes[i + 1:]
+            if len(subsequent_closes) > 0 and float(subsequent_closes.max()) > cand * 1.004:
+                continue
+            dist_pct = abs(cand - cur_close) / cand * 100
+            touch_pct = abs(cand - cur_high) / cand * 100
+            if min(dist_pct, touch_pct) <= PROXIMITY_PCT and dist_pct < best_dist:
+                best_dist = dist_pct
+                best_lvl = cand
+    return best_lvl
 
 
-def send_alert(setup):
-    if not WEBHOOK_URL:
-        print("WEBHOOK_URL is not set!")
-        return
+def calc_technicals(df):
+    close = df["Close"]
+    high = df["High"]
+    low = df["Low"]
+    cur_close = float(close.iloc[-1])
 
-    ticker = setup["ticker"]
-    plot_df = setup["plot_df"]
-    resistance = setup["resistance"]
-    support = setup["support"]
-    stop = setup["stop"]
-    target = setup["target"]
-    mcap = setup["mcap"]
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        high - low,
+        (high - prev_close).abs(),
+        (low - prev_close).abs()
+    ], axis=1).max(axis=1)
+    atr14 = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
 
-    curr = plot_df.iloc[-1]
-    price = float(curr["Close"])
-    pct_above = ((price - resistance) / resistance) * 100
-    rel_vol = float(curr["Rel_Vol"])
-    atr = float(curr["ATR_Pct"])
+    delta = close.diff()
+    up = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    dn = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rs = up / dn.replace(0, float("nan"))
+    rsi14 = float((100 - (100 / (1 + rs))).iloc[-1])
 
-    stop_pct = ((stop - price) / price) * 100
-    target_pct = ((target - price) / price) * 100
-    rr = abs((target - price) / (price - stop)) if price != stop else 0
-    atr_dot = "🟢" if atr < 3.0 else ("🟡" if atr < 5.5 else "🔴")
+    tp = (high + low + close) / 3.0
+    sma_tp = tp.rolling(20).mean()
+    mad = tp.rolling(20).apply(lambda x: abs(x - x.mean()).mean(), raw=True)
+    cci20 = float(((tp - sma_tp) / (0.015 * mad.replace(0, float("nan")))).iloc[-1])
 
-    generate_modern_chart(
-        ticker, plot_df, setup["pattern_en"], resistance, support, stop, target,
-        setup["trend_coords"], setup["box_span"]
-    )
+    sma150 = float(close.rolling(SMA_LONG_PERIOD).mean().iloc[-1]) if len(df) >= SMA_LONG_PERIOD else None
+    sma200 = float(close.rolling(SMA_TREND_PERIOD).mean().iloc[-1]) if len(df) >= SMA_TREND_PERIOD else None
 
-    table_lines = [
-        "```",
-        f"{setup['pattern_en']:<24} •  Daily Long",
-        "──────────────────────────────────────",
-        f"Price         ${price:.2f}",
-        f"Market Cap    {format_mcap(mcap)}",
-        f"Breakout Lvl  {resistance:.2f}   ▲ +{pct_above:.2f}%",
-        f"Rel Volume    {rel_vol:.2f}x",
-        f"RS vs SPY     +{setup['rs_spy']:.1f}% (20d)",
-        f"ATR (Daily)   {atr:.2f}%  {atr_dot}",
-        f"{setup['extra_label']:<13} {setup['extra_val']}",
-        f"Trend Filter  >EMA50 & >SMA200 ✓",
-        f"Entry         {price:.2f}",
-        f"Stop          {stop:.2f}   ({stop_pct:.1f}%)",
-        f"Target        {target:.2f}   (+{target_pct:.1f}%)",
-        f"R : R         {rr:.2f}",
-        "```"
-    ]
-    table_text = NL.join(table_lines)
-
-    tv_link = f"https://www.tradingview.com/chart/?symbol={ticker}"
-    desc_lines = [
-        f"**{ticker} — {setup['pattern_he']} מעל {resistance:.2f}**",
-        table_text,
-        f"[📊 פתח ב-TradingView]({tv_link})"
-    ]
-
-    payload = {
-        "embeds": [
-            {
-                "title": f"🏆 {ticker} — {setup['pattern_he']} • Daily",
-                "description": NL.join(desc_lines),
-                "color": 2278750,
-                "image": {"url": "attachment://chart.png"},
-                "footer": {"text": f"Massive Pro Scanner • {curr['Date']} IL"}
-            }
-        ]
+    return {
+        "atr": atr14 if pd.notna(atr14) else None,
+        "rsi": rsi14 if pd.notna(rsi14) else None,
+        "cci": cci20 if pd.notna(cci20) else None,
+        "sma150": sma150 if (sma150 is not None and pd.notna(sma150)) else None,
+        "sma200": sma200 if (sma200 is not None and pd.notna(sma200)) else None,
+        "above_150": (cur_close > sma150) if (sma150 is not None and pd.notna(sma150)) else None,
+        "above_200": (cur_close > sma200) if (sma200 is not None and pd.notna(sma200)) else None,
     }
 
-    with open("chart.png", "rb") as f:
-        files = {
-            "payload_json": (None, json.dumps(payload)),
-            "files": ("chart.png", f, "image/png")
-        }
-        r = requests.post(WEBHOOK_URL, files=files, timeout=20)
+
+def has_bull_rejection(cur):
+    rng = float(cur.High - cur.Low)
+    if rng <= 0:
+        return False
+    lower_wick = (min(float(cur.Open), float(cur.Close)) - float(cur.Low)) / rng
+    close_pos = (float(cur.Close) - float(cur.Low)) / rng
+    return (lower_wick >= MIN_WICK_OR_CLOSE) or (close_pos >= 0.50 and float(cur.Close) >= float(cur.Open))
+
+
+def has_bear_rejection(cur):
+    rng = float(cur.High - cur.Low)
+    if rng <= 0:
+        return False
+    upper_wick = (float(cur.High) - max(float(cur.Open), float(cur.Close))) / rng
+    close_pos = (float(cur.Close) - float(cur.Low)) / rng
+    return (upper_wick >= MIN_WICK_OR_CLOSE) or (close_pos <= 0.50 and float(cur.Close) <= float(cur.Open))
+
+
+# ---- scan -------------------------------------------------------------------
+def scan():
+    daily = download(TICKERS, "1d", "2y")
+    sectors = load_sectors(TICKERS)
+
+    long_cands = []
+    short_cands = []
+    scanned = 0
+
+    agg_ohlcv = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+
+    for t in TICKERS:
+        df = get(daily, yahoo(t))
+        if df is None or len(df) < 60:
+            continue
+        scanned += 1
+        cur = df.iloc[-1]
+        price = float(cur.Close)
+
+        if not (MIN_PRICE <= price <= MAX_PRICE):
+            continue
+
+        w_df = df.resample("W-FRI").agg(agg_ohlcv).dropna()
+        m_df = df.resample("MS").agg(agg_ohlcv).dropna()
+
+        # ---- Check Support Levels (Daily, Weekly, Monthly) ----
+        d_sup = find_unbroken_swing_low(df, w=5)
+        w_sup = find_unbroken_swing_low(w_df, w=3)
+        m_sup = find_unbroken_swing_low(m_df, w=2)
+
+        sup_tfs = []
+        sup_levels = []
+        if d_sup is not None:
+            sup_tfs.append("Daily")
+            sup_levels.append(d_sup)
+        if w_sup is not None:
+            sup_tfs.append("Weekly")
+            sup_levels.append(w_sup)
+        if m_sup is not None:
+            sup_tfs.append("Monthly")
+            sup_levels.append(m_sup)
+
+        if sup_tfs and has_bull_rejection(cur):
+            ind = calc_technicals(df)
+            is_confluence = len(sup_tfs) >= 2
+            is_a_plus = (len(sup_tfs) == 1 and ind["above_200"] is True)
+            if is_confluence or is_a_plus:
+                key_lvl = min(sup_levels)
+                stop_lvl = min(float(cur.Low), key_lvl) * 0.998
+                trig_lvl = float(cur.High)
+                long_cands.append({
+                    "t": t,
+                    "price": price,
+                    "tfs": "+".join(sup_tfs),
+                    "tf_count": len(sup_tfs),
+                    "level": key_lvl,
+                    "trig": trig_lvl,
+                    "stop": stop_lvl,
+                    "ind": ind,
+                    "sector": sectors.get(t, "Unknown"),
+                    "mcap": None,
+                    "crowd_warn": False,
+                })
+
+        # ---- Check Resistance Levels (Daily, Weekly, Monthly) ----
+        d_res = find_unbroken_swing_high(df, w=5)
+        w_res = find_unbroken_swing_high(w_df, w=3)
+        m_res = find_unbroken_swing_high(m_df, w=2)
+
+        res_tfs = []
+        res_levels = []
+        if d_res is not None:
+            res_tfs.append("Daily")
+            res_levels.append(d_res)
+        if w_res is not None:
+            res_tfs.append("Weekly")
+            res_levels.append(w_res)
+        if m_res is not None:
+            res_tfs.append("Monthly")
+            res_levels.append(m_res)
+
+        if res_tfs and has_bear_rejection(cur):
+            ind = calc_technicals(df)
+            is_confluence = len(res_tfs) >= 2
+            is_a_plus = (len(res_tfs) == 1 and ind["above_200"] is False)
+            if is_confluence or is_a_plus:
+                key_lvl = max(res_levels)
+                stop_lvl = max(float(cur.High), key_lvl) * 1.002
+                trig_lvl = float(cur.Low)
+                short_cands.append({
+                    "t": t,
+                    "price": price,
+                    "tfs": "+".join(res_tfs),
+                    "tf_count": len(res_tfs),
+                    "level": key_lvl,
+                    "trig": trig_lvl,
+                    "stop": stop_lvl,
+                    "ind": ind,
+                    "sector": sectors.get(t, "Unknown"),
+                    "mcap": None,
+                    "crowd_warn": False,
+                })
+
+    # Filter matched candidates by Market Cap >= $4B (keep if None for manual check)
+    def filter_mcap(items):
+        out = []
+        for c in items:
+            mcap = get_market_cap(c["t"])
+            if mcap is not None and mcap < MIN_MCAP:
+                continue
+            c["mcap"] = mcap
+            out.append(c)
+        return out
+
+    long_cands = filter_mcap(long_cands)
+    short_cands = filter_mcap(short_cands)
+
+    # Sector Breadth Guard: flag sectors where >= 5 stocks pile onto support/resistance simultaneously
+    def apply_sector_guard(items):
+        counts = {}
+        for c in items:
+            sec = c["sector"]
+            if sec != "Unknown":
+                counts[sec] = counts.get(sec, 0) + 1
+        crowded = {sec: cnt for sec, cnt in counts.items() if cnt >= SECTOR_CROWD_THRESHOLD}
+        for c in items:
+            if c["sector"] in crowded:
+                c["crowd_warn"] = True
+        return crowded
+
+    long_crowded = apply_sector_guard(long_cands)
+    short_crowded = apply_sector_guard(short_cands)
+
+    long_cands.sort(key=lambda x: (-x["tf_count"], x["t"]))
+    short_cands.sort(key=lambda x: (-x["tf_count"], x["t"]))
+
+    return long_cands, short_cands, long_crowded, short_crowded, scanned
+
+
+# ---- Discord ----------------------------------------------------------------
+def post(payload):
+    payload["username"] = BOT_NAME
+    if os.environ.get("DRY_RUN"):
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    if "PASTE_YOUR" in WEBHOOK_URL:
+        raise RuntimeError("Paste your Swing Levels Discord Webhook URL into WEBHOOK_URL at the top of swing_levels.py!")
+    while True:
+        r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+        if r.status_code == 429:
+            time.sleep(r.json().get("retry_after", 1))
+            continue
         r.raise_for_status()
-        print(f"Pro Alert sent to Discord for {ticker} (Score: {setup['score']:.1f})!")
-        time.sleep(2.5)
+        return
+
+
+def build_stock_embed(c, is_bull):
+    side_emoji = "🟢 LONG" if is_bull else "🔴 SHORT"
+    color_hex = 0x2ECC71 if is_bull else 0xE74C3C
+    mcap_str = format_mcap(c["mcap"])
+    badge = f"🔥 {c['tfs']}" if c["tf_count"] >= 2 else "⭐ Daily A+"
+    ind = c["ind"]
+    missing = []
+
+    if ind["atr"] is not None:
+        atr_txt = f"${ind['atr']:.2f} ({(ind['atr'] / c['price']) * 100:.1f}%)"
+    else:
+        atr_txt = "N/A"
+        missing.append("ATR")
+
+    rsi_txt = f"{ind['rsi']:.1f}" if ind["rsi"] is not None else "N/A"
+    if ind["rsi"] is None:
+        missing.append("RSI")
+
+    cci_txt = f"{ind['cci']:.0f}" if ind["cci"] is not None else "N/A"
+    if ind["cci"] is None:
+        missing.append("CCI")
+
+    if ind["above_150"] is True:
+        sma_txt = f"Above 150SMA (${ind['sma150']:.2f}) ✅"
+    elif ind["above_150"] is False:
+        sma_txt = f"Below 150SMA (${ind['sma150']:.2f}) ❌"
+    else:
+        sma_txt = "150SMA N/A ⚠️"
+        missing.append("150SMA")
+
+    if is_bull:
+        risk = max(c["trig"] - c["stop"], 0.01)
+        tp1 = c["trig"] + 1.5 * risk
+        tp2 = c["trig"] + 2.5 * risk
+        level_line = f"Support: `${c['level']:.2f}`  |  Trig > `${c['trig']:.2f}`  |  Stop < `${c['stop']:.2f}`  |  Risk `${risk:.2f}`"
+        target_line = f"TP1 (1.5R): `${tp1:.2f}`  |  TP2 (2.5R): `${tp2:.2f}`"
+        tip_he = "כניסה אך ורק בפריצת הטריגר מעל נר הדחייה — מימוש חלקי ב-TP1 והעברת סטופ לכניסה."
+    else:
+        risk = max(c["stop"] - c["trig"], 0.01)
+        tp1 = max(c["trig"] - 1.5 * risk, 0.01)
+        tp2 = max(c["trig"] - 2.5 * risk, 0.01)
+        level_line = f"Resist: `${c['level']:.2f}`  |  Trig < `${c['trig']:.2f}`  |  Stop > `${c['stop']:.2f}`  |  Risk `${risk:.2f}`"
+        target_line = f"TP1 (1.5R): `${tp1:.2f}`  |  TP2 (2.5R): `${tp2:.2f}`"
+        tip_he = "כניסה אך ורק בשבירת הטריגר מתחת לנר הדחייה — כיסוי חלקי ב-TP1 והורדת סטופ לכניסה."
+
+    lines = [
+        f"Price: `${c['price']:.2f}`  •  Sector: `{c['sector']}`",
+        f"**{level_line}**",
+        f"🎯 **{target_line}**",
+        f"📊 `ATR(14): {atr_txt}`  •  `RSI(14): {rsi_txt}`  •  `CCI(20): {cci_txt}`  •  `{sma_txt}`",
+        f"💡 {tip_he}",
+    ]
+
+    if c["crowd_warn"]:
+        sec_he = SECTOR_HE.get(c["sector"], c["sector"])
+        lines.append(f"⚠️ **אזהרת עומס סקטוריאלי ({sec_he}):** מניות רבות מהסקטור יושבות יחד על הרמה — סיכון שבירה גבוה.")
+
+    if missing or c["mcap"] is None:
+        warn_items = ([] if c["mcap"] is not None else ["MCap"]) + missing
+        lines.append(f"⚠️ **לבדיקה ידנית — חסר נתון:** `{', '.join(warn_items)}`")
+
+    return {
+        "title": f"{side_emoji}  |  {c['t']}  ({mcap_str})  —  {badge}",
+        "description": NL.join(lines),
+        "color": color_hex,
+    }
+
+
+def send_group(emoji, title, items, is_bull):
+    divider = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    if not items:
+        post({"content": f"{divider}{NL}{emoji} **{title} (0)** — אין מועמדות שעמדו בתנאי האיכות והדחייה היום."})
+        return
+
+    tv_list = f"```{','.join(c['t'] for c in items)}```"
+    post({"content": f"{divider}{NL}{emoji} **{title} ({len(items)})**{NL}{tv_list}"})
+
+    batch = []
+    for c in items:
+        batch.append(build_stock_embed(c, is_bull))
+        if len(batch) == 5:
+            post({"embeds": batch})
+            batch = []
+            time.sleep(0.8)
+    if batch:
+        post({"embeds": batch})
+
+
+def main():
+    long_cands, short_cands, long_crowded, short_crowded, scanned = scan()
+    now = dt.datetime.now(TZ)
+
+    summary_lines = [
+        f"📅 {now:%d-%m-%Y}  ⏰ {now:%H:%M} IL",
+        f"🔍 **נסרקו:** `{scanned}` מניות  |  **עברו סינון ($4B+):** `{len(long_cands) + len(short_cands)}`",
+        f"🟢 **LONG (תמיכות):** `{len(long_cands)}`   |   🔴 **SHORT (התנגדויות):** `{len(short_cands)}`",
+        "🛡️ **הגנות פעילות:** קונפלואנס `D+W+M` / `A+` · חובת נר דחייה · טריגר פריצה · סינון `$4B+`",
+    ]
+    if long_crowded:
+        warn_secs = ", ".join(f"{SECTOR_HE.get(s, s)} ({cnt})" for s, cnt in long_crowded.items())
+        summary_lines.append(f"⚠️ **עומס תמיכות סקטוריאלי (זהירות משבירה):** {warn_secs}")
+    if short_crowded:
+        warn_secs = ", ".join(f"{SECTOR_HE.get(s, s)} ({cnt})" for s, cnt in short_crowded.items())
+        summary_lines.append(f"⚠️ **עומס התנגדויות סקטוריאלי:** {warn_secs}")
+
+    post({"embeds": [{
+        "title": "🎯 Swing Level Scanner (Unbroken Levels • Pro $4B+)",
+        "description": NL.join(summary_lines),
+        "color": 0x3498DB,
+        "footer": {"text": "Strat Ninja • Clean Cards & Sector Guard"},
+    }]})
+
+    send_group("🟢", "LONG — Unbroken Support Levels", long_cands, is_bull=True)
+    send_group("🔴", "SHORT — Unbroken Resistance Levels", short_cands, is_bull=False)
 
 
 if __name__ == "__main__":
-    if not os.path.exists(DATA_FILE):
-        df = bootstrap_history_fast()
-    else:
-        df = pd.read_parquet(DATA_FILE)
-        df = update_daily_grouped(df)
-
-    mcaps_cache = load_market_caps()
-    spy_20d_ret = get_spy_20d_return()
-
-    setups = []
-    scanned_tickers = 0
-    latest_date = df["Date"].max() if not df.empty else "N/A"
-
-    for ticker, sub in df.groupby("Ticker"):
-        scanned_tickers += 1
-        sub = calculate_indicators(sub)
-        res = find_best_setup(ticker, sub, mcaps_cache, spy_20d_ret)
-        if res is not None:
-            setups.append(res)
-
-    save_market_caps(mcaps_cache)
-
-    setups.sort(key=lambda x: x["score"], reverse=True)
-    top_setups = setups[:MAX_ALERTS_PER_DAY]
-    now = dt_now = datetime.now(TZ)
-
-    summary_lines = [
-        f"📅 {now:%d-%m-%Y %H:%M} IL | תאריך נתונים אחרון: `{latest_date}`",
-        f"🔍 נסרקו: **{scanned_tickers}** מניות (`> $4B`) | נמצאו: **{len(setups)}** סטאפים נקיים",
-        f"📈 תשואת SPY ב-20 יום: `{spy_20d_ret:+.1f}%`",
-    ]
-    if top_setups:
-        tickers_str = ", ".join(s["ticker"] for s in top_setups)
-        summary_lines.append(f"🚀 נשלחים כעת **{len(top_setups)}** גרפים מובילים: `{tickers_str}`")
-    else:
-        summary_lines.append("🛡️ לא נמצאו היום פריצות VCP / קו מגמה נקיות שעומדות בכל תנאי המגמה והווליום (0 איתותי שווא).")
-
-    post_discord_json({
-        "embeds": [{
-            "title": "🐍 Massive Pro Market Scanner — סיכום סריקה יומי",
-            "description": NL.join(summary_lines),
-            "color": 3447003,
-            "footer": {"text": "Massive Pro Scanner • Heartbeat & Summary"},
-        }]
-    })
-
-    for s in top_setups:
-        send_alert(s)
+    main()
