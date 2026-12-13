@@ -2,18 +2,11 @@
 """StratNinja Fibonacci Retracement Scanner (Pro Filtered) -> Discord webhook.
 
 Upgrades included:
-1. Noise reduction (cuts 100+ noisy hits down to high-conviction setups):
-   - Tighter proximity (<= 1.0% from exact Fib level, fixes giant gap candles like FRHC).
-   - Mandatory quality confluence: requires EITHER SMA200 trend alignment OR High Volume (>= 1.2x).
-   - Tighter closing proximity to the Fib level (within 1.5% instead of unlimited).
-2. Market Cap filter (>= $4B) checked ONLY on candidates, with manual review fallback.
-3. Full Technical Trade Card per ticker: ATR(14), RSI(14), CCI(20), 150 SMA status,
-   and Dynamic Fibonacci Take-Profit Guidance (1.5R, Swing 0% target, and -27.2% extension).
-4. Clean string construction (SEP = chr(10)) & safe Discord chunking.
-
-pip install yfinance pandas numpy requests tzdata
-1. python fibonacci_scanner.py
-   Test without sending (Windows cmd):  set DRY_RUN=1  &&  python fibonacci_scanner.py
+1. Clean Discord Embed Cards per stock (eliminates RTL/LTR text collision and messy lines).
+2. Updated 1,025-ticker institutional universe (includes SPCX, GOOG, TSM, ARM, HOOD, RKLB, etc.).
+3. Noise reduction (proximity <= 0.8%, close within 1.8%, requires SMA200 trend OR Vol >= 1.2x).
+4. Market Cap filter (>= $4B) checked ONLY on candidates, with manual review fallback.
+5. Full Technical Trade Card per ticker: ATR(14), RSI(14), CCI(20), 150 SMA, and Fib Targets.
 """
 import datetime as dt
 import json
@@ -39,7 +32,7 @@ PROXIMITY_PCT = 0.8
 MAX_CLOSE_DIST_PCT = 1.8
 VOL_MULT = 1.2
 CLOSE_STRENGTH = 0.55
-SEP = chr(10)
+NL = chr(10)
 
 try:
     TZ = ZoneInfo("Asia/Jerusalem")
@@ -49,117 +42,120 @@ except Exception:
 SIDES = {
     "LONG": (
         "🟢",
-        0x57F287,
+        0x2ECC71,
         "📈 **לונג** = תיקון פיבונאצ'י (38.2% / 50% / 61.8%) למהלך עולה + בר היפוך ירוק",
     ),
     "SHORT": (
         "🔴",
-        0xED4245,
+        0xE74C3C,
         "📉 **שורט** = תיקון פיבונאצ'י (38.2% / 50% / 61.8%) למהלך יורד + בר היפוך אדום",
     ),
 }
 
 TICKERS = [
     "A", "AA", "AAL", "AAOI", "AAON", "AAPL", "ABBV", "ABNB", "ABT", "ACGL",
-    "ACI", "ACM", "ACN", "ADBE", "ADC", "ADI", "ADM", "ADP", "ADSK", "ADT",
-    "AEE", "AEIS", "AEP", "AFG", "AFL", "AFRM", "AGCO", "AGNC", "AGO", "AHR",
-    "AIG", "AIT", "AIZ", "AJG", "AKAM", "ALAB", "ALB", "ALGM", "ALGN", "ALK",
-    "ALL", "ALLE", "ALLY", "ALM", "ALNY", "ALSN", "AM", "AMAT", "AMCR", "AMD",
-    "AME", "AMG", "AMGN", "AMH", "AMKR", "AMP", "AMT", "AMTM", "AMZN", "AN",
-    "ANET", "ANT", "AON", "AOS", "APA", "APD", "APG", "APH", "APLD", "APO",
-    "APP", "APPF", "APTV", "AR", "ARE", "ARES", "ARMK", "ARW", "ARWR", "AS",
-    "ASND", "ASTS", "ATI", "ATO", "ATR", "AU", "AUGO", "AUR", "AVAV", "AVGO",
-    "AVT", "AVTR", "AVY", "AWI", "AWK", "AXON", "AXP", "AXS", "AXSM", "AXTA",
-    "AYI", "AZO", "BA", "BAC", "BAH", "BALL", "BAM", "BAX", "BBIO", "BBWI",
-    "BBY", "BC", "BDX", "BE", "BEN", "BEPC", "BF.A", "BF.B", "BFAM", "BG",
-    "BHF", "BIIB", "BILL", "BIO", "BIRK", "BJ", "BKNG", "BKR", "BLDR", "BLK",
-    "BLSH", "BMNR", "BMRN", "BMY", "BNY", "BOKF", "BR", "BRK.B", "BRKR", "BRO",
-    "BROS", "BRX", "BSX", "BSY", "BURL", "BWA", "BWXT", "BX", "BXP", "BYD",
-    "C", "CACC", "CACI", "CAG", "CAH", "CAI", "CAR", "CARR", "CART", "CASY",
-    "CAT", "CAVA", "CB", "CBC", "CBOE", "CBRE", "CBSH", "CCC", "CCI", "CCK",
-    "CCL", "CDE", "CDNS", "CDW", "CE", "CEG", "CELH", "CF", "CFG", "CFR",
-    "CG", "CGNX", "CHD", "CHDN", "CHE", "CHH", "CHRD", "CHRW", "CHTR", "CHWY",
-    "CHYM", "CI", "CIEN", "CINF", "CL", "CLF", "CLH", "CLX", "CMCSA", "CME",
-    "CMG", "CMI", "CMS", "CNA", "CNC", "CNH", "CNM", "CNP", "COF", "COHR",
-    "COIN", "COKE", "COLB", "COLD", "COLM", "COO", "COP", "COR", "CORT", "COST",
-    "CPAY", "CPB", "CPNG", "CPRT", "CPT", "CR", "CRBG", "CRCL", "CRDO", "CRH",
-    "CRL", "CROX", "CRS", "CRUS", "CRWD", "CRWV", "CSCO", "CSGP", "CSL", "CSX",
-    "CTAS", "CTSH", "CTVA", "CUBE", "CUZ", "CVNA", "CVS", "CVX", "CW", "CWEN",
-    "CZR", "D", "DAL", "DAR", "DASH", "DBX", "DCI", "DD", "DDOG", "DDS",
-    "DE", "DECK", "DELL", "DG", "DHI", "DHR", "DINO", "DKNG", "DKS", "DLB",
+    "ACHR", "ACI", "ACM", "ACN", "ADBE", "ADC", "ADI", "ADM", "ADP", "ADSK",
+    "ADT", "AEE", "AEIS", "AEP", "AFG", "AFL", "AFRM", "AGCO", "AGNC", "AGO",
+    "AHR", "AIG", "AIT", "AIZ", "AJG", "AKAM", "ALAB", "ALB", "ALGM", "ALGN",
+    "ALK", "ALL", "ALLE", "ALLY", "ALM", "ALNY", "ALSN", "AM", "AMAT", "AMCR",
+    "AMD", "AME", "AMG", "AMGN", "AMH", "AMKR", "AMP", "AMT", "AMTM", "AMZN",
+    "AN", "ANET", "ANT", "AON", "AOS", "APA", "APD", "APG", "APH", "APLD",
+    "APO", "APP", "APPF", "APTV", "AR", "ARE", "ARES", "ARM", "ARMK", "ARW",
+    "ARWR", "AS", "ASML", "ASND", "ASTS", "ATI", "ATO", "ATR", "AU", "AUGO",
+    "AUR", "AVAV", "AVB", "AVGO", "AVT", "AVTR", "AVY", "AWI", "AWK", "AXON",
+    "AXP", "AXS", "AXSM", "AXTA", "AYI", "AZN", "AZO", "BA", "BABA", "BAC",
+    "BAH", "BALL", "BAM", "BAX", "BBIO", "BBWI", "BBY", "BC", "BDX", "BE",
+    "BEN", "BEPC", "BF.B", "BFAM", "BG", "BHF", "BIDU", "BIIB", "BILL", "BIO",
+    "BIRK", "BJ", "BKNG", "BKR", "BLDR", "BLK", "BLSH", "BMNR", "BMRN", "BMY",
+    "BNY", "BOKF", "BR", "BRK.B", "BRKR", "BRO", "BROS", "BRX", "BSX", "BSY",
+    "BURL", "BWA", "BWXT", "BX", "BXP", "BYD", "C", "CACC", "CACI", "CAG",
+    "CAH", "CAI", "CAR", "CARR", "CART", "CASY", "CAT", "CAVA", "CB", "CBC",
+    "CBOE", "CBRE", "CBSH", "CCC", "CCI", "CCJ", "CCK", "CCL", "CDE", "CDNS",
+    "CDW", "CE", "CEG", "CELH", "CF", "CFG", "CFR", "CG", "CGNX", "CHD",
+    "CHDN", "CHE", "CHH", "CHRD", "CHRW", "CHTR", "CHWY", "CHYM", "CI", "CIEN",
+    "CINF", "CL", "CLF", "CLH", "CLSK", "CLX", "CMCSA", "CME", "CMG", "CMI",
+    "CMS", "CNA", "CNC", "CNH", "CNM", "CNP", "COF", "COHR", "COIN", "COKE",
+    "COLB", "COLD", "COLM", "COO", "COP", "COR", "CORT", "COST", "CPAY", "CPB",
+    "CPNG", "CPRT", "CPT", "CR", "CRBG", "CRCL", "CRDO", "CRH", "CRL", "CRM",
+    "CROX", "CRS", "CRUS", "CRWD", "CRWV", "CSCO", "CSGP", "CSL", "CSX", "CTAS",
+    "CTSH", "CTVA", "CUBE", "CUZ", "CVNA", "CVS", "CVX", "CW", "CWEN", "CZR",
+    "D", "DAL", "DAR", "DASH", "DBX", "DCI", "DD", "DDOG", "DDS", "DE",
+    "DECK", "DELL", "DG", "DHI", "DHR", "DINO", "DIS", "DKNG", "DKS", "DLB",
     "DLR", "DLTR", "DOC", "DOCN", "DOCS", "DOCU", "DOV", "DOW", "DOX", "DPC",
     "DPZ", "DRI", "DRS", "DT", "DTE", "DTM", "DUK", "DUOL", "DVA", "DVN",
     "DXCM", "DY", "EBAY", "ECG", "ECHO", "ECL", "ED", "EEFT", "EFX", "EG",
     "EGP", "EHC", "EIX", "EL", "ELAN", "ELF", "ELS", "ELV", "EME", "EMN",
-    "EMR", "ENPH", "ENSG", "ENTG", "EOG", "EPAM", "EPR", "EQH", "EQIX", "EQT",
-    "ES", "ESAB", "ESI", "ESS", "ESTC", "ETN", "ETR", "ETSY", "EVR", "EVRG",
-    "EW", "EWBC", "EXC", "EXE", "EXEL", "EXLS", "EXP", "EXPD", "EXPE", "EXR",
-    "F", "FAF", "FANG", "FAST", "FBIN", "FCN", "FCNCA", "FCX", "FDS", "FDX",
-    "FDXF", "FE", "FERG", "FFIV", "FHB", "FHN", "FICO", "FIG", "FIGR", "FIS",
-    "FISV", "FITB", "FIVE", "FIX", "FLEX", "FLS", "FLUT", "FN", "FNB", "FND",
-    "FNF", "FORM", "FOX", "FOXA", "FPS", "FR", "FRHC", "FRMI", "FRPT", "FRT",
-    "FRVO", "FSLR", "FTAI", "FTNT", "FTV", "FWONA", "FWONK", "G", "GAP", "GD",
-    "GDDY", "GE", "GEHC", "GEN", "GEV", "GFL", "GFS", "GGG", "GH", "GILD",
-    "GIS", "GL", "GLPI", "GLW", "GLXY", "GM", "GME", "GMED", "GNRC", "GNTX",
-    "GOOG", "GOOGL", "GPC", "GPK", "GPN", "GRMN", "GS", "GSAT", "GTES", "GTLB",
+    "EMR", "ENPH", "ENSG", "ENTG", "EOG", "EPAM", "EPR", "EQH", "EQIX", "EQR",
+    "EQT", "ES", "ESAB", "ESI", "ESS", "ESTC", "ETN", "ETR", "ETSY", "EVR",
+    "EVRG", "EW", "EWBC", "EXC", "EXE", "EXEL", "EXLS", "EXP", "EXPD", "EXPE",
+    "EXR", "F", "FAF", "FANG", "FAST", "FBIN", "FCN", "FCNCA", "FCX", "FDS",
+    "FDX", "FDXF", "FE", "FERG", "FFIV", "FHB", "FHN", "FICO", "FIG", "FIGR",
+    "FIS", "FISV", "FITB", "FIVE", "FIX", "FLEX", "FLS", "FLUT", "FN", "FNB",
+    "FND", "FNF", "FORM", "FOXA", "FPS", "FR", "FRHC", "FRMI", "FRPT", "FRT",
+    "FRVO", "FSLR", "FTAI", "FTNT", "FTV", "FWONA", "G", "GAP", "GD", "GDDY",
+    "GE", "GEHC", "GEN", "GEV", "GFL", "GFS", "GGG", "GH", "GILD", "GIS",
+    "GL", "GLPI", "GLW", "GLXY", "GM", "GME", "GMED", "GNRC", "GNTX", "GOOG",
+    "GOOGL", "GPC", "GPK", "GPN", "GRAB", "GRMN", "GS", "GSAT", "GTES", "GTLB",
     "GWRE", "GXO", "H", "HAL", "HALO", "HAS", "HAYW", "HBAN", "HCA", "HD",
-    "HEI", "HEI.A", "HHH", "HIG", "HII", "HL", "HLI", "HLNE", "HLT", "HON",
-    "HONA", "HPE", "HPQ", "HR", "HRB", "HRL", "HST", "HSY", "HUBB", "HUBS",
-    "HUM", "HWM", "HXL", "IBKR", "IBM", "ICE", "IDA", "IDXX", "IESC", "IEX",
-    "IFF", "ILMN", "INCY", "INGM", "INGR", "INIO", "INSM", "INTC", "INTU", "INVH",
-    "IONQ", "IONS", "IP", "IPGP", "IQV", "IR", "IRDM", "IREN", "IRM", "ISRG",
-    "IT", "ITT", "ITW", "IVZ", "J", "JAN", "JAZZ", "JBHT", "JBL", "JBS",
-    "JCI", "JEF", "JHX", "JKHY", "JLL", "JMKE", "JNJ", "JPM", "KBR", "KD",
-    "KDP", "KEX", "KEY", "KEYS", "KHC", "KIM", "KKR", "KLAC", "KMB", "KMI",
-    "KMX", "KNSL", "KNX", "KO", "KR", "KRC", "KRMN", "KTOS", "KVUE", "KVYO",
-    "L", "LAD", "LAMR", "LAZ", "LBRDA", "LBRDK", "LBTYA", "LBTYK", "LDOS", "LEA",
-    "LECO", "LEN", "LEN.B", "LFUS", "LH", "LHX", "LII", "LIN", "LINE", "LITE",
-    "LKQ", "LLY", "LLYVA", "LLYVK", "LMT", "LNC", "LNG", "LNT", "LOAR", "LOPE",
-    "LOW", "LPLA", "LPX", "LRCX", "LSCC", "LSTR", "LULU", "LVS", "LW", "LYB",
-    "LYFT", "LYV", "M", "MA", "MAA", "MANH", "MAR", "MAS", "MAT", "MBGL",
-    "MCD", "MCHP", "MCK", "MCO", "MDB", "MDGL", "MDLN", "MDLZ", "MDT", "MDU",
-    "MEDP", "MET", "META", "MFP", "MGM", "MHK", "MIDD", "MKC", "MKL", "MKSI",
-    "MKTX", "MLM", "MMM", "MNST", "MO", "MOD", "MOH", "MORN", "MOS", "MP",
-    "MPC", "MPT", "MPWR", "MRK", "MRNA", "MRP", "MRSH", "MRVL", "MS", "MSA",
-    "MSFT", "MSI", "MSM", "MSTR", "MTB", "MTCH", "MTD", "MTDR", "MTG", "MTSI",
-    "MTZ", "MU", "NBIX", "NCLH", "NDAQ", "NDSN", "NEE", "NEM", "NET", "NEU",
-    "NFG", "NFLX", "NI", "NKE", "NLY", "NOC", "NRG", "NSC", "NTRA", "NTRS",
-    "NUE", "NVDA", "NVR", "NVST", "NWL", "NXPI", "NYT", "O", "OC", "ODFL",
-    "OGE", "OGN", "OHI", "OKE", "OKTA", "OLED", "OLLI", "OLN", "OMC", "OMF",
-    "ON", "ONB", "ONTO", "ORCL", "ORI", "ORLY", "OSK", "OTIS", "OVV", "OWL",
-    "OXY", "OZK", "P", "PAG", "PANW", "PATH", "PAYC", "PAYX", "PB", "PBF",
-    "PCAR", "PCG", "PCOR", "PCTY", "PEG", "PEGA", "PEN", "PENN", "PEP", "PFE",
-    "PFG", "PFGC", "PG", "PGR", "PH", "PHM", "PII", "PINC", "PINS", "PKG",
-    "PLAB", "PLD", "PLNT", "PLTR", "PM", "PNC", "PNFP", "PNR", "PNW", "PODD",
-    "POOL", "POST", "PPC", "PPG", "PPL", "PR", "PRGO", "PRI", "PRU", "PSA",
-    "PSN", "PSX", "PTC", "PTEN", "PWR", "PYPL", "QCOM", "QDEL", "QGEN", "QRVO",
-    "QS", "QSR", "R", "RACE", "RARE", "RBA", "RBC", "RBLX", "RCL", "RDDT",
-    "RDN", "REG", "REGN", "REXR", "RF", "RGA", "RGEN", "RH", "RHI", "RHP",
-    "RIG", "RIVN", "RJF", "RK", "RL", "RLI", "RMD", "RNG", "RNR", "ROIV",
-    "ROK", "ROKU", "ROL", "ROP", "ROST", "RPM", "RRC", "RRX", "RS", "RSG",
-    "RTX", "RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC", "SAM", "SARO", "SBAC",
-    "SBUX", "SCCO", "SCHL", "SCHW", "SCI", "SEB", "SEE", "SEIC", "SF", "SFM",
-    "SGI", "SHC", "SHEL", "SHW", "SIRI", "SITE", "SJM", "SKX", "SLB", "SLG",
-    "SLGN", "SLM", "SM", "SMCI", "SMG", "SNA", "SNDR", "SNOW", "SNPS", "SNV",
-    "SNX", "SO", "SOFI", "SON", "SPCX", "SPG", "SPGI", "SPOT", "SPR", "SPSC",
-    "SR", "SRC", "SRPT", "SSB", "SSD", "SSNC", "ST", "STAG", "STE", "STLA",
-    "STLD", "STM", "STT", "STWD", "STX", "STZ", "SUI", "SUN", "SW", "SWK",
-    "SWKS", "SYF", "SYK", "SYY", "T", "TAP", "TDC", "TDG", "TDY", "TEAM",
-    "TECH", "TEL", "TEM", "TER", "TFC", "TFX", "TGT", "THC", "THG", "THO",
-    "TIGO", "TKO", "TKR", "TLN", "TMHC", "TMO", "TMUS", "TNL", "TOST", "TPG",
-    "TPL", "TPR", "TPX", "TREX", "TRGP", "TRMB", "TRN", "TRNO", "TROW", "TRU",
-    "TRV", "TSCO", "TSLA", "TSN", "TT", "TTD", "TTEK", "TTWO", "TW", "TWLO",
-    "TXN", "TXRH", "TXT", "TYL", "U", "UAL", "UBER", "UDR", "UE", "UHAL",
-    "UHAL.B", "UHS", "UI", "UL", "ULTA", "UNH", "UNM", "UNP", "UPS", "URI",
-    "USB", "USFD", "UTHR", "V", "VAC", "VAL", "VEEV", "VFC", "VICI", "VIK",
-    "VIRT", "VLO", "VMC", "VMI", "VNO", "VNOM", "VNT", "VOYA", "VRSK", "VRSN",
-    "VRT", "VRTX", "VSCO", "VST", "VTR", "VTRS", "VVV", "VZ", "W", "WAB",
-    "WAL", "WAT", "WBA", "WBD", "WBS", "WCC", "WCN", "WDAY", "WDC", "WEC",
-    "WELL", "WEN", "WERN", "WEX", "WFC", "WFG", "WFRD", "WH", "WHR", "WING",
-    "WK", "WLK", "WM", "WMB", "WMS", "WMT", "WOLF", "WOOF", "WPC", "WRB",
-    "WSC", "WSM", "WSO", "WST", "WTFC", "WTM", "WTRG", "WTS", "WTW", "WU",
-    "WWD", "WY", "WYNN", "XEL", "XOM", "XPO", "XRAY", "XYL", "XYZ", "YETI",
-    "YUM", "Z", "ZBH", "ZBRA", "ZG", "ZION", "ZM", "ZS", "ZTS", "ZWS",
+    "HEI", "HHH", "HIG", "HII", "HIMS", "HL", "HLI", "HLNE", "HLT", "HOLX",
+    "HON", "HONA", "HOOD", "HPE", "HPQ", "HR", "HRB", "HRL", "HST", "HSY",
+    "HUBB", "HUBS", "HUM", "HWM", "HXL", "IBKR", "IBM", "ICE", "IDA", "IDXX",
+    "IESC", "IEX", "IFF", "ILMN", "INCY", "INGM", "INGR", "INIO", "INSM", "INTC",
+    "INTU", "INVH", "IONQ", "IONS", "IP", "IPGP", "IQV", "IR", "IRDM", "IREN",
+    "IRM", "ISRG", "IT", "ITT", "ITW", "IVZ", "J", "JAN", "JAZZ", "JBHT",
+    "JBL", "JBS", "JCI", "JD", "JEF", "JHX", "JKHY", "JLL", "JMKE", "JNJ",
+    "JOBY", "JPM", "KBR", "KD", "KDP", "KEX", "KEY", "KEYS", "KHC", "KIM",
+    "KKR", "KLAC", "KMB", "KMI", "KMX", "KNSL", "KNX", "KO", "KR", "KRC",
+    "KRMN", "KTOS", "KVUE", "KVYO", "L", "LAD", "LAMR", "LAZ", "LBRDA", "LBTYA",
+    "LDOS", "LEA", "LECO", "LEN", "LFUS", "LH", "LHX", "LI", "LII", "LIN",
+    "LINE", "LITE", "LKQ", "LLY", "LLYVA", "LMT", "LNC", "LNG", "LNT", "LOAR",
+    "LOPE", "LOW", "LPLA", "LPX", "LRCX", "LSCC", "LSTR", "LULU", "LVS", "LW",
+    "LYB", "LYFT", "LYV", "M", "MA", "MAA", "MANH", "MAR", "MARA", "MAS",
+    "MAT", "MBGL", "MCD", "MCHP", "MCK", "MCO", "MDB", "MDGL", "MDLN", "MDLZ",
+    "MDT", "MDU", "MEDP", "MELI", "MET", "META", "MFP", "MGM", "MHK", "MIDD",
+    "MKC", "MKL", "MKSI", "MKTX", "MLM", "MMM", "MNST", "MO", "MOD", "MOH",
+    "MORN", "MOS", "MP", "MPC", "MPT", "MPWR", "MRK", "MRNA", "MRP", "MRSH",
+    "MRVL", "MS", "MSA", "MSFT", "MSI", "MSM", "MSTR", "MTB", "MTCH", "MTD",
+    "MTDR", "MTG", "MTSI", "MTZ", "MU", "NBIS", "NBIX", "NCLH", "NDAQ", "NDSN",
+    "NEE", "NEM", "NET", "NEU", "NFG", "NFLX", "NI", "NIO", "NKE", "NLY",
+    "NOC", "NOW", "NRG", "NSC", "NTAP", "NTRA", "NTRS", "NU", "NUE", "NVDA",
+    "NVO", "NVR", "NVS", "NVST", "NWL", "NXPI", "NYT", "O", "OC", "ODFL",
+    "OGE", "OGN", "OHI", "OKE", "OKLO", "OKTA", "OLED", "OLLI", "OLN", "OMC",
+    "OMF", "ON", "ONB", "ONTO", "ORCL", "ORI", "ORLY", "OSK", "OTIS", "OVV",
+    "OWL", "OXY", "OZK", "P", "PAG", "PANW", "PATH", "PAYC", "PAYX", "PB",
+    "PBF", "PCAR", "PCG", "PCOR", "PCTY", "PDD", "PEG", "PEGA", "PEN", "PENN",
+    "PEP", "PFE", "PFG", "PFGC", "PG", "PGR", "PH", "PHM", "PII", "PINC",
+    "PINS", "PKG", "PLAB", "PLD", "PLNT", "PLTR", "PM", "PNC", "PNFP", "PNR",
+    "PNW", "PODD", "POOL", "POST", "PPC", "PPG", "PPL", "PR", "PRGO", "PRI",
+    "PRU", "PSA", "PSN", "PSX", "PTC", "PTEN", "PWR", "PYPL", "QCOM", "QDEL",
+    "QGEN", "QRVO", "QS", "QSR", "R", "RACE", "RARE", "RBA", "RBC", "RBLX",
+    "RCL", "RDDT", "RDN", "REG", "REGN", "REXR", "RF", "RGA", "RGEN", "RH",
+    "RHI", "RHP", "RIG", "RIOT", "RIVN", "RJF", "RKLB", "RL", "RLI", "RMD",
+    "RNG", "RNR", "ROIV", "ROK", "ROKU", "ROL", "ROP", "ROST", "RPM", "RRC",
+    "RRX", "RS", "RSG", "RTX", "RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC",
+    "SAM", "SAP", "SARO", "SBAC", "SBUX", "SCCO", "SCHL", "SCHW", "SCI", "SE",
+    "SEB", "SEIC", "SF", "SFM", "SGI", "SHC", "SHEL", "SHOP", "SHW", "SIRI",
+    "SITE", "SJM", "SLB", "SLG", "SLGN", "SLM", "SM", "SMCI", "SMG", "SNA",
+    "SNDR", "SNOW", "SNPS", "SNX", "SNY", "SO", "SOFI", "SON", "SONY", "SOUN",
+    "SPCX", "SPG", "SPGI", "SPOT", "SPSC", "SR", "SRE", "SRPT", "SSB", "SSD",
+    "SSNC", "ST", "STAG", "STE", "STLA", "STLD", "STM", "STT", "STWD", "STX",
+    "STZ", "SUI", "SUN", "SW", "SWK", "SWKS", "SYF", "SYK", "SYY", "T",
+    "TAP", "TDC", "TDG", "TDY", "TEAM", "TECH", "TEL", "TEM", "TER", "TFC",
+    "TFX", "TGT", "THC", "THG", "THO", "TIGO", "TJX", "TKO", "TKR", "TLN",
+    "TM", "TMO", "TMUS", "TNL", "TOST", "TPG", "TPL", "TPR", "TREX", "TRGP",
+    "TRMB", "TRN", "TRNO", "TROW", "TRU", "TRV", "TSCO", "TSLA", "TSM", "TSN",
+    "TT", "TTD", "TTEK", "TTWO", "TW", "TWLO", "TXN", "TXRH", "TXT", "TYL",
+    "U", "UAL", "UBER", "UDR", "UE", "UEC", "UHAL", "UHS", "UI", "UL",
+    "ULTA", "UNH", "UNM", "UNP", "UPS", "UPST", "URI", "USB", "USFD", "UTHR",
+    "V", "VAC", "VAL", "VEEV", "VFC", "VICI", "VIK", "VIRT", "VLO", "VMC",
+    "VMI", "VNO", "VNOM", "VNT", "VOYA", "VRSK", "VRSN", "VRT", "VRTX", "VST",
+    "VTR", "VTRS", "VVV", "VZ", "W", "WAB", "WAL", "WAT", "WBD", "WBS",
+    "WCC", "WCN", "WDAY", "WDC", "WEC", "WELL", "WEN", "WERN", "WEX", "WFC",
+    "WFG", "WFRD", "WH", "WHR", "WING", "WK", "WLK", "WM", "WMB", "WMS",
+    "WMT", "WOLF", "WOOF", "WPC", "WRB", "WSC", "WSM", "WSO", "WST", "WTFC",
+    "WTM", "WTRG", "WTS", "WTW", "WU", "WWD", "WY", "WYNN", "XEL", "XOM",
+    "XPEV", "XPO", "XRAY", "XYL", "XYZ", "YETI", "YUM", "Z", "ZBH", "ZBRA",
+    "ZION", "ZM", "ZS", "ZTS", "ZWS",
 ]
 
 
@@ -237,36 +233,19 @@ def fetch_mcap(tickers):
     return results
 
 
-def fib_tp_guidance(r):
+def fib_hebrew_tip(r):
+    """Pure Hebrew tip with zero English brackets/symbols to keep RTL clean."""
     side = r["side"]
-    trig = r["trig"]
-    stop = r["stop"]
-    swing_target = r["swing_target"]
-    atr = r["atr"]
     rsi = r["rsi"]
-    risk = abs(trig - stop)
 
-    notes = []
     if side == "LONG":
-        tp1 = trig + 1.5 * risk
-        if swing_target > tp1 * 1.015:
-            notes.append(f"יעד 1 (1.5R): `${tp1:.2f}` | יעד 2 (שיא סווינג 0%): `${swing_target:.2f}`")
-        else:
-            notes.append(f"יעד ראשי (שיא סווינג 0%): `${swing_target:.2f}` | יעד 2 (2.5R): `${trig + 2.5 * risk:.2f}`")
         if pd.notna(rsi) and rsi >= 68:
-            notes.append(f"RSI מתוח ({rsi:.0f}) -> מימוש חלקי מהיר")
+            return "תיקון פיבונאצ'י ירוק אך המומנטום מתוח — מומלץ לממש חלק ראשון ביעד הראשון ולהוביל סטופ."
+        return "היפוך איכותי מתוך רמת פיבונאצ'י במגמה עולה — כניסה מעל הטריגר ומימוש מדורג לעבר שיא הסווינג."
     else:
-        tp1 = trig - 1.5 * risk
-        if swing_target < tp1 * 0.985:
-            notes.append(f"יעד 1 (1.5R): `${tp1:.2f}` | יעד 2 (שפל סווינג 0%): `${swing_target:.2f}`")
-        else:
-            notes.append(f"יעד ראשי (שפל סווינג 0%): `${swing_target:.2f}` | יעד 2 (2.5R): `${trig - 2.5 * risk:.2f}`")
         if pd.notna(rsi) and rsi <= 32:
-            notes.append(f"RSI קיצוני ({rsi:.0f}) -> מימוש חלקי מהיר")
-
-    if pd.notna(atr) and atr > 0:
-        notes.append(f"ATR: `${atr:.2f}`")
-    return " · ".join(notes)
+            return "תיקון פיבונאצ'י אדום במכירת יתר — מומלץ לכסות חלק ראשון ביעד הראשון ולהוביל סטופ."
+        return "דחייה איכותית מרמת פיבונאצ'י במגמה יורדת — כניסה מתחת לטריגר ומימוש מדורג לעבר שפל הסווינג."
 
 
 # ---- Fibonacci & Reversal logic ---------------------------------------------
@@ -369,7 +348,6 @@ def analyze_ticker(df):
     if sma200 is not None:
         with_trend = (price > sma200) if side == "LONG" else (price < sma200)
 
-    # Mandatory quality confluence: require either SMA200 trend alignment OR high volume
     if not (with_trend or high_vol):
         return None
 
@@ -440,55 +418,51 @@ def post(payload):
         return
 
 
-def format_card(r):
+def build_stock_embed(r, color):
     side = r["side"]
     risk = abs(r["trig"] - r["stop"])
     risk_pct = (risk / r["trig"] * 100) if r["trig"] > 0 else 0.0
 
-    tags = []
-    if r["trend"]:
-        tags.append("🏆עם המגמה (SMA200)")
-    if r["high_vol"]:
-        tags.append(f"⚡Vol {r['vol']:.1f}x")
-    if r["mcap_missing"]:
-        tags.append("⚠️ שווי שוק לבדיקה ידנית")
-    else:
-        tags.append(f"MCap `${r['mcap'] / 1e9:.1f}B`")
+    mcap_str = f"${r['mcap'] / 1e9:.1f}B" if not r["mcap_missing"] else "Check MCap"
+    trend_badge = "With SMA200" if r["trend"] else "Counter-Trend"
 
-    missing_ind = []
     atr_str = f"${r['atr']:.2f} ({r['atr'] / r['price'] * 100:.1f}%)" if pd.notna(r["atr"]) else "N/A"
-    if pd.isna(r["atr"]):
-        missing_ind.append("ATR")
     rsi_str = f"{r['rsi']:.0f}" if pd.notna(r["rsi"]) else "N/A"
-    if pd.isna(r["rsi"]):
-        missing_ind.append("RSI")
     cci_str = f"{r['cci']:.0f}" if pd.notna(r["cci"]) else "N/A"
-    if pd.isna(r["cci"]):
-        missing_ind.append("CCI")
 
     if r["sma150"] is not None:
-        rel = "מעל" if r["price"] > r["sma150"] else "מתחת ל-"
-        sma_str = f"{rel} 150 SMA (`${r['sma150']:.2f}`)"
+        rel_150 = "Above 150SMA" if r["price"] > r["sma150"] else "Below 150SMA"
+        sma150_str = f"{rel_150} (${r['sma150']:.2f})"
     else:
-        sma_str = "150 SMA N/A"
-        missing_ind.append("150 SMA")
-
-    miss_note = f" | ⚠️ חסר לבדיקה: {','.join(missing_ind)}" if missing_ind else ""
-    tp_text = fib_tp_guidance(r)
+        sma150_str = "150SMA N/A"
 
     if side == "LONG":
-        trig_line = f"Trig > `${r['trig']:.2f}` | Stop < `${r['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+        tp1 = r["trig"] + 1.5 * risk
+        tp2 = r["swing_target"]
+        setup_line = f"Trig > ${r['trig']:.2f}  |  Stop < ${r['stop']:.2f}  |  Risk ${risk:.2f} ({risk_pct:.1f}%)"
     else:
-        trig_line = f"Trig < `${r['trig']:.2f}` | Stop > `${r['stop']:.2f}` (סיכון `${risk:.2f}` / `{risk_pct:.1f}%`)"
+        tp1 = max(r["trig"] - 1.5 * risk, 0.01)
+        tp2 = r["swing_target"]
+        setup_line = f"Trig < ${r['trig']:.2f}  |  Stop > ${r['stop']:.2f}  |  Risk ${risk:.2f} ({risk_pct:.1f}%)"
 
-    tag_line = f" · {' · '.join(tags)}" if tags else ""
-    lines = [
-        f"**{r['t']}** `${r['price']:,.2f}` · Fib **{r['fib']:.1f}%** (`${r['fib_px']:,.2f}`){tag_line}",
-        f"• {trig_line}",
-        f"• מדדים: ATR `{atr_str}` | RSI `{rsi_str}` | CCI `{cci_str}` | {sma_str}{miss_note}",
-        f"• מימוש רווחים: {tp_text}",
+    targets_line = f"TP1 (1.5R): ${tp1:.2f}  |  Swing Target (0%): ${tp2:.2f}"
+    ind_line = f"ATR: {atr_str} | RSI: {rsi_str} | CCI: {cci_str} | {sma150_str}"
+
+    desc_lines = [
+        f"**Price:** `${r['price']:,.2f}`  |  **Fib {r['fib']:.1f}%:** `${r['fib_px']:,.2f}`  |  **Vol:** `{r['vol']:.1f}x`",
+        f"**Setup:** `{setup_line}`",
+        f"**Targets:** `{targets_line}`",
+        f"**Indicators:** `{ind_line}`",
+        f"💡 {fib_hebrew_tip(r)}",
     ]
-    return SEP.join(lines)
+    if r["mcap_missing"]:
+        desc_lines.append("⚠️ נדרשת בדיקה ידנית של שווי השוק")
+
+    return {
+        "title": f"{side} | {r['t']}  •  Fib {r['fib']:.1f}%  •  {trend_badge}  •  MCap {mcap_str}",
+        "description": NL.join(desc_lines),
+        "color": color,
+    }
 
 
 def main():
@@ -499,10 +473,9 @@ def main():
     for side, (dot, color, explain) in SIDES.items():
         rows = found[side]
         desc_lines = [
-            f"📅 {now:%d/%m/%Y %H:%M} IL",
-            f"סרקנו: **{scanned}** | 🟢 לונג: **{nl}** | 🔴 שורט: **{ns}** (`> $4B`)",
+            f"📅 {now:%d/%m/%Y %H:%M} IL  |  נסרקו: **{scanned}** (`> $4B`)",
+            f"🟢 לונג: **{nl}**  |  🔴 שורט: **{ns}**",
             explain,
-            f"🏆 עם המגמה (SMA200) · ⚡ ווליום גבוה (>={VOL_MULT}x) · סינון איכות פעיל",
         ]
         if not rows:
             desc_lines.append("")
@@ -510,26 +483,19 @@ def main():
 
         post({"embeds": [{
             "title": f"{dot} Fibonacci Reversal — {side.title()} [Daily]",
-            "description": SEP.join(desc_lines),
+            "description": NL.join(desc_lines),
             "color": color,
-            "footer": {"text": "Fib 38.2/50/61.8 · Reversal Bar · StratNinja Pro"},
+            "footer": {"text": "Fib 38.2/50/61.8 · Clean Embed Cards"},
             "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
         }]})
 
         if rows:
             paste = ",".join(r["t"] for r in rows[:150])
-            post({"content": f"📋 **Tickers {side} ({len(rows)})**{SEP}```{paste}```"})
+            post({"content": f"━━━━━━━━━━━━━━━━━━━━━━{NL}📋 **Tickers {side} ({len(rows)})**{NL}```{paste}```"})
 
-            buf = ""
-            for r in rows:
-                card = format_card(r)
-                if len(buf) + len(card) + 2 > 1850:
-                    post({"content": buf})
-                    buf = card
-                else:
-                    buf = (buf + SEP + SEP + card) if buf else card
-            if buf:
-                post({"content": buf})
+            for i in range(0, len(rows), 5):
+                embeds_batch = [build_stock_embed(r, color) for r in rows[i:i + 5]]
+                post({"embeds": embeds_batch})
 
 
 if __name__ == "__main__":
