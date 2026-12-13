@@ -23,7 +23,7 @@ import requests
 import yfinance as yf
 
 # ---- settings ---------------------------------------------------------------
-WEBHOOK_URL = "PASTE_YOUR_SWING_LEVELS_WEBHOOK_URL_HERE"
+WEBHOOK_URL = "https://discord.com/api/webhooks/1570178540274450585/KRPPrqWt3SVzOWEaI9--K6KoYChF00EWg_JZkNk7STUjqzSa-e9rh-hSQCQBVo8kYKpy"
 BOT_NAME = "SwingLevels"
 MIN_PRICE, MAX_PRICE = 5, 2000
 MIN_MCAP = 4_000_000_000        # $4B minimum market cap
