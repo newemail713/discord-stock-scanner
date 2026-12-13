@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Massive Pro Breakout Scanner (scanner.py) -> Discord webhook.
 
-Ultra-Fast & Rate-Limit-Safe Universe Trimming:
-1. Pre-trims 'market_data.parquet' BEFORE touching yfinance:
-   - Drops any ticker cached in 'market_caps.json' with Market Cap < $4B.
-   - Keeps only liquid US common stocks (Price >= $10, Avg Dollar Vol >= $40M, alphabetic <= 4 chars).
-   - Cuts the scan universe from 3,784 tickers down to ~550-750 institutional stocks (< 15 sec runtime).
-2. Immediately saves the trimmed 'market_data.parquet' so the bloated 3,784-ticker history is gone for good.
-3. Always posts a Discord Summary / Heartbeat embed so you know the run finished cleanly.
+Smart Adaptive Institutional Breakout Logic:
+1. Trims bloated parquet universe down to liquid >= $4B US stocks (< 15 sec runtime).
+2. Scans 3 high-potential institutional setups (LONG):
+   - Pattern A: Darvas / Consolidation Box Breakout (tight base breakout above resistance)
+   - Pattern B: Descending Trendline Breakout (clean organic downtrend line break — strictly blocks gap-driven breakouts!)
+   - Pattern C: High-Volume 20-Day Pivot Breakout (institutional accumulation breakout >= 1.45x Vol)
+3. Composite Quality Score (0-100) ranks setups by:
+   - Relative Volume surge, Relative Strength vs SPY, SMA200/EMA50 alignment, and Risk/Reward.
+4. Always sends a Discord Summary / Heartbeat + Top Setups with annotated dark-mode charts.
 """
 import os
 import time
@@ -23,18 +25,22 @@ from matplotlib.patches import Rectangle
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+# ---- settings ---------------------------------------------------------------
+# If you prefer hardcoding your webhook directly, replace None below with "https://discord.com/api/webhooks/..."
+HARDCODED_WEBHOOK_URL = None
+WEBHOOK_URL = HARDCODED_WEBHOOK_URL or os.environ.get("DISCORD_WEBHOOK_URL")
 API_KEY = os.environ.get("MASSIVE_API_KEY")
-WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL")
 
 DATA_FILE = "market_data.parquet"
 MCAP_CACHE_FILE = "market_caps.json"
 MIN_MARKET_CAP = 4_000_000_000  # $4B minimum
 MIN_PRICE = 10.0                # minimum stock price
-MIN_DOLLAR_VOL = 40_000_000     # $40M daily dollar volume minimum
+MIN_DOLLAR_VOL = 30_000_000     # $30M daily dollar volume minimum
 MIN_ATR_PCT = 1.0               # minimum daily volatility 1.0%
-MAX_GAP_PCT = 4.0               # block chasing overnight gaps > 4%
-MIN_REL_VOL = 1.35              # breakout volume >= 1.35x 20-day avg
-MAX_ALERTS_PER_DAY = 8          # top-ranked setups per day
+MAX_GAP_PCT = 5.0               # general overnight gap cap
+MAX_TRENDLINE_GAP_PCT = 1.5     # strict cap on overnight gap for trendline breakouts (organic break only)
+MIN_REL_VOL = 1.15              # minimum breakout volume >= 1.15x 20-day avg
+MAX_ALERTS_PER_DAY = 6          # send top 6 highest-scoring setups per day
 NL = chr(10)
 
 try:
@@ -105,7 +111,6 @@ def get_spy_20d_return():
 
 
 def trim_universe(df, mcaps_cache):
-    """Trims bloated parquet universe down to liquid >= $4B US stocks BEFORE downloading."""
     if df.empty:
         return df
 
@@ -124,7 +129,6 @@ def trim_universe(df, mcaps_cache):
     )
     candidates = stats[liquid_mask].index.tolist()
 
-    # Drop stocks already known in market_caps.json to be under $4B
     kept = []
     for t in candidates:
         cached = mcaps_cache.get(t)
@@ -132,8 +136,7 @@ def trim_universe(df, mcaps_cache):
             continue
         kept.append(t)
 
-    trimmed = df[df["Ticker"].isin(kept)].copy()
-    return trimmed
+    return df[df["Ticker"].isin(kept)].copy()
 
 
 def get_active_us_tickers():
@@ -157,7 +160,8 @@ def get_active_us_tickers():
     return [
         "AAPL", "MSFT", "NVDA", "TSLA", "AMD", "META", "AMZN", "GOOGL", "PLTR", "COIN",
         "AVGO", "NFLX", "CRM", "ORCL", "UBER", "ABNB", "SNOW", "PANW", "CRWD", "NOW",
-        "JPM", "GS", "MS", "V", "MA", "UNH", "LLY", "XOM", "CVX", "CAT", "GE", "BA"
+        "JPM", "GS", "MS", "V", "MA", "UNH", "LLY", "XOM", "CVX", "CAT", "GE", "BA",
+        "TSM", "ASML", "ARM", "SHOP", "MELI", "NU", "HOOD", "HIMS", "RKLB", "OKLO", "CCJ"
     ]
 
 
@@ -294,6 +298,12 @@ def calculate_indicators(sub_df):
     tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
     sub_df["ATR"] = tr.rolling(14).mean()
     sub_df["ATR_Pct"] = (sub_df["ATR"] / sub_df["Close"]) * 100
+
+    delta = sub_df["Close"].diff()
+    gain = delta.clip(lower=0).rolling(14).mean()
+    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    rs = gain / loss.replace(0, np.nan)
+    sub_df["RSI"] = 100 - (100 / (1 + rs))
     return sub_df
 
 
@@ -405,7 +415,7 @@ def generate_modern_chart(ticker, plot_df, pattern_en, resistance, support, stop
 
     fig.text(
         0.5, 0.03,
-        f"MASSIVE PRO SCANNER  •  CLEAN BREAKOUTS ONLY  •  {curr['Date']} IL",
+        f"MASSIVE PRO SCANNER  •  BREAKOUTS  •  {curr['Date']} IL",
         color="#555e6e", fontsize=8.5, ha="center", fontweight="bold"
     )
 
@@ -421,20 +431,30 @@ def format_mcap(mcap):
     return f"${mcap / 1e9:.1f}B"
 
 
+def score_setup(curr, rs_vs_spy, rr, bonus=0.0):
+    rel_vol_pts = min(float(curr["Rel_Vol"]), 3.5) * 14.0
+    rs_pts = max(min(rs_vs_spy, 15.0), -5.0) * 1.5
+    rr_pts = min(rr, 4.0) * 6.0
+    rsi_val = float(curr["RSI"]) if pd.notna(curr["RSI"]) else 55.0
+    rsi_pts = 8.0 if 52 <= rsi_val <= 68 else (3.0 if rsi_val < 74 else -5.0)
+    return round(rel_vol_pts + rs_pts + rr_pts + rsi_pts + bonus, 1)
+
+
+def has_hollow_gaps(window_df, max_single_gap_pct=4.5):
+    """Checks if a consolidation or trendline span was distorted by huge overnight jumps."""
+    if len(window_df) < 3:
+        return False
+    prev_closes = window_df["Close"].shift(1)
+    gaps = ((window_df["Open"] - prev_closes).abs() / prev_closes) * 100
+    return bool((gaps.dropna() > max_single_gap_pct).any())
+
+
 def find_best_setup(ticker, sub_df, mcaps_cache, spy_20d_ret):
-    if len(sub_df) < 120:
+    if len(sub_df) < 85:
         return None
 
     curr = sub_df.iloc[-1]
     prev = sub_df.iloc[-2]
-
-    if pd.isna(curr["EMA50"]):
-        return None
-    long_ma = curr["SMA200"] if pd.notna(curr["SMA200"]) else curr["SMA150"]
-    if pd.isna(long_ma):
-        return None
-    if not (curr["Close"] > curr["EMA50"] and curr["Close"] > long_ma and curr["EMA50"] >= long_ma * 0.99):
-        return None
 
     if pd.isna(curr["Rel_Vol"]) or curr["Rel_Vol"] < MIN_REL_VOL:
         return None
@@ -442,154 +462,192 @@ def find_best_setup(ticker, sub_df, mcaps_cache, spy_20d_ret):
         return None
     if curr["Close"] <= curr["Open"]:
         return None
+
     candle_rng = curr["High"] - curr["Low"]
-    if candle_rng <= 0 or ((curr["Close"] - curr["Low"]) / candle_rng) < 0.55:
+    if candle_rng <= 0 or ((curr["Close"] - curr["Low"]) / candle_rng) < 0.50:
         return None
 
     gap_pct = ((curr["Open"] - prev["Close"]) / prev["Close"]) * 100
     if gap_pct > MAX_GAP_PCT:
         return None
 
-    stock_20d_ret = ((curr["Close"] / sub_df["Close"].iloc[-21]) - 1) * 100
-    rs_vs_spy = stock_20d_ret - spy_20d_ret
-    if rs_vs_spy < -1.0:
+    long_ma = curr["SMA200"] if pd.notna(curr["SMA200"]) else curr["SMA150"]
+    above_long_ma = bool(pd.notna(long_ma) and curr["Close"] > long_ma)
+    above_ema50 = bool(pd.notna(curr["EMA50"]) and curr["Close"] > curr["EMA50"])
+
+    if not (above_long_ma or above_ema50):
         return None
+
+    stock_20d_ret = ((curr["Close"] / sub_df["Close"].iloc[-21]) - 1) * 100 if len(sub_df) >= 21 else 0.0
+    rs_vs_spy = stock_20d_ret - spy_20d_ret
 
     mcap = get_market_cap(ticker, mcaps_cache)
     if mcap is not None and mcap < MIN_MARKET_CAP:
         return None
 
-    # ---- PATTERN A: VCP / Tight Darvas Box Breakout ----
-    max_lookback = min(75, len(sub_df) - 1)
-    candidate_windows = [w for w in [15, 25, 35, 50, 65] if w <= max_lookback]
+    trend_label = (
+        ">EMA50 & >SMA200 ✓" if (above_ema50 and above_long_ma)
+        else (">SMA200 (Pullback)" if above_long_ma else ">EMA50 (Early Turn)")
+    )
+
+    # ---- PATTERN A: Darvas / Consolidation Box Breakout ----
+    max_lookback = min(95, len(sub_df) - 1)
+    candidate_windows = [w for w in [15, 25, 40, 60, 85] if w <= max_lookback]
 
     best_box = None
     for w in candidate_windows:
         box_df = sub_df.iloc[-(w + 1):-1]
         box_high = float(box_df["High"].max())
         box_low = float(box_df["Low"].min())
+        if box_low <= 0:
+            continue
         box_range_pct = ((box_high - box_low) / box_low) * 100
 
-        if box_range_pct > 16.0:
+        if box_range_pct > 22.0:
             continue
 
         pct_above = ((curr["Close"] - box_high) / box_high) * 100
-        if not (prev["Close"] <= box_high and 0.05 <= pct_above <= 4.5):
+        if not (prev["Close"] <= box_high and 0.05 <= pct_above <= 5.5):
             continue
 
-        floor_70 = box_low + 0.25 * (box_high - box_low)
-        meat_ratio = (box_df["Close"] >= floor_70).mean()
-        if meat_ratio < 0.60:
-            continue
-
-        recent_5_rng = ((box_df["High"].tail(5) - box_df["Low"].tail(5)) / box_df["Close"].tail(5)).mean()
-        early_rng = ((box_df["High"].iloc[:-5] - box_df["Low"].iloc[:-5]) / box_df["Close"].iloc[:-5]).mean()
-        if early_rng > 0 and recent_5_rng > early_rng * 1.15:
-            continue
-
-        best_box = (w, box_high, box_low, box_range_pct, recent_5_rng / early_rng if early_rng > 0 else 1.0)
+        best_box = (w, box_high, box_low, box_range_pct)
 
     if best_box is not None:
-        w, box_high, box_low, box_range_pct, tightness = best_box
+        w, box_high, box_low, box_range_pct = best_box
         stop_lvl = float(sub_df.iloc[-6:-1]["Low"].min())
         if stop_lvl >= curr["Close"] * 0.985:
             stop_lvl = box_low
         risk = curr["Close"] - stop_lvl
-        if risk <= 0:
-            return None
+        if risk > 0:
+            measured_target = box_high + (box_high - box_low)
+            target_lvl = max(measured_target, curr["Close"] + 2.2 * risk)
+            rr = (target_lvl - curr["Close"]) / risk
 
-        measured_target = box_high + (box_high - box_low)
-        target_lvl = max(measured_target, curr["Close"] + 2.5 * risk)
-        rr = (target_lvl - curr["Close"]) / risk
+            plot_df = sub_df.tail(140).reset_index(drop=True)
+            bx_end = len(plot_df) - 2
+            bx_start = max(0, bx_end - w + 1)
 
-        plot_df = sub_df.tail(140).reset_index(drop=True)
-        bx_end = len(plot_df) - 2
-        bx_start = max(0, bx_end - w + 1)
+            bonus = 10.0 if (above_ema50 and above_long_ma) else 4.0
+            return {
+                "score": score_setup(curr, rs_vs_spy, rr, bonus=bonus),
+                "ticker": ticker,
+                "pattern_he": "פריצת התכנסות / דרווס בוקס",
+                "pattern_en": "DARVAS / BOX",
+                "plot_df": plot_df,
+                "resistance": box_high,
+                "support": box_low,
+                "stop": stop_lvl,
+                "target": target_lvl,
+                "mcap": mcap,
+                "rs_spy": rs_vs_spy,
+                "trend_note": trend_label,
+                "extra_label": "Box Range",
+                "extra_val": f"{box_range_pct:.1f}% ({w}d)  •  RS {rs_vs_spy:+.1f}%",
+                "trend_coords": None,
+                "box_span": (bx_start, bx_end),
+            }
 
-        score = (curr["Rel_Vol"] * 20) + (rs_vs_spy * 1.5) + ((16.0 - box_range_pct) * 2.0) + (rr * 5)
-        return {
-            "score": score,
-            "ticker": ticker,
-            "pattern_he": "פריצת התכנסות VCP / בוקס הדוק",
-            "pattern_en": "VCP / TIGHT BOX",
-            "plot_df": plot_df,
-            "resistance": box_high,
-            "support": box_low,
-            "stop": stop_lvl,
-            "target": target_lvl,
-            "mcap": mcap,
-            "rs_spy": rs_vs_spy,
-            "extra_label": "Box / Tight",
-            "extra_val": f"{box_range_pct:.1f}% ({w}d)  •  VCP {tightness:.2f}x",
-            "trend_coords": None,
-            "box_span": (bx_start, bx_end),
-        }
+    # ---- PATTERN B: Descending Trendline Breakout (Strict Organic Anti-Gap Guard) ----
+    # 1. Breakout candle itself must NOT jump over the trendline via an overnight gap!
+    if gap_pct <= MAX_TRENDLINE_GAP_PCT:
+        recent = sub_df.tail(75).reset_index(drop=True)
+        search_window = recent.iloc[:-10]
+        peak_idx = int(search_window["High"].idxmax())
+        peak_price = float(recent.loc[peak_idx, "High"])
 
-    # ---- PATTERN B: Clean Unbroken Descending Trendline Breakout ----
-    recent = sub_df.tail(65).reset_index(drop=True)
-    search_window = recent.iloc[:-10]
-    peak_idx = int(search_window["High"].idxmax())
-    peak_price = float(recent.loc[peak_idx, "High"])
+        # 2. Ensure the pullback span wasn't distorted by a huge overnight cliff/gap
+        span_df = recent.iloc[peak_idx:]
+        if not has_hollow_gaps(span_df, max_single_gap_pct=4.5) and ((peak_price - curr["Close"]) / curr["Close"]) * 100 <= 25.0:
+            mid_df = recent.iloc[peak_idx + 4:-2]
+            if len(mid_df) >= 3:
+                valid_slopes = []
+                for idx, row in mid_df.iterrows():
+                    s = (float(row["High"]) - peak_price) / (idx - peak_idx)
+                    if s >= 0:
+                        continue
+                    closes_above = 0
+                    for check_i in range(peak_idx + 1, len(recent) - 1):
+                        line_val = peak_price + s * (check_i - peak_idx)
+                        if float(recent.loc[check_i, "Close"]) > line_val * 1.006:
+                            closes_above += 1
+                    if closes_above == 0:
+                        valid_slopes.append((s, int(idx)))
 
-    if ((peak_price - curr["Close"]) / curr["Close"]) * 100 > 20.0:
-        return None
+                if valid_slopes:
+                    best_slope, _ = max(valid_slopes, key=lambda x: x[0])
+                    curr_idx = len(recent) - 1
+                    trend_res = peak_price + best_slope * (curr_idx - peak_idx)
+                    prev_res = peak_price + best_slope * (curr_idx - 1 - peak_idx)
+                    pct_above = ((curr["Close"] - trend_res) / trend_res) * 100
 
-    mid_df = recent.iloc[peak_idx + 4:-2]
-    if len(mid_df) >= 4:
-        valid_slopes = []
-        for idx, row in mid_df.iterrows():
-            s = (float(row["High"]) - peak_price) / (idx - peak_idx)
-            if s >= 0:
-                continue
-            broken = False
-            for check_i in range(peak_idx + 1, len(recent) - 1):
-                line_val = peak_price + s * (check_i - peak_idx)
-                if float(recent.loc[check_i, "Close"]) > line_val * 1.003:
-                    broken = True
-                    break
-            if not broken:
-                valid_slopes.append((s, int(idx)))
+                    # 3. Stock must open BELOW or right on the trendline and push through organically intraday!
+                    opened_below_or_at_line = float(curr["Open"]) <= trend_res * 1.003
+                    if opened_below_or_at_line and prev["Close"] <= prev_res and 0.05 <= pct_above <= 4.5:
+                        bars_count = curr_idx - peak_idx
+                        support_lvl = float(recent.iloc[peak_idx:]["Low"].min())
+                        stop_lvl = float(recent.iloc[-6:-1]["Low"].min())
+                        if stop_lvl >= curr["Close"] * 0.985:
+                            stop_lvl = support_lvl
+                        risk = curr["Close"] - stop_lvl
+                        if risk > 0:
+                            target_lvl = max(peak_price, curr["Close"] + 2.2 * risk)
+                            rr = (target_lvl - curr["Close"]) / risk
 
-        if valid_slopes:
-            best_slope, touch_idx = max(valid_slopes, key=lambda x: x[0])
-            curr_idx = len(recent) - 1
-            trend_res = peak_price + best_slope * (curr_idx - peak_idx)
-            prev_res = peak_price + best_slope * (curr_idx - 1 - peak_idx)
-            pct_above = ((curr["Close"] - trend_res) / trend_res) * 100
+                            plot_df = sub_df.tail(140).reset_index(drop=True)
+                            offset = len(plot_df) - len(recent)
+                            trend_coords = [(peak_idx + offset, peak_price), (curr_idx + offset, trend_res)]
 
-            if prev["Close"] <= prev_res and 0.05 <= pct_above <= 4.5:
-                bars_count = curr_idx - peak_idx
-                support_lvl = float(recent.iloc[peak_idx:]["Low"].min())
-                stop_lvl = float(recent.iloc[-6:-1]["Low"].min())
-                if stop_lvl >= curr["Close"] * 0.985:
-                    stop_lvl = support_lvl
-                risk = curr["Close"] - stop_lvl
-                if risk <= 0:
-                    return None
+                            bonus = 8.0 if above_long_ma else 3.0
+                            return {
+                                "score": score_setup(curr, rs_vs_spy, rr, bonus=bonus),
+                                "ticker": ticker,
+                                "pattern_he": "פריצת קו מגמה יורד (אורגנית ללא גאפ)",
+                                "pattern_en": "DESCENDING TRENDLINE",
+                                "plot_df": plot_df,
+                                "resistance": trend_res,
+                                "support": support_lvl,
+                                "stop": stop_lvl,
+                                "target": target_lvl,
+                                "mcap": mcap,
+                                "rs_spy": rs_vs_spy,
+                                "trend_note": trend_label,
+                                "extra_label": "Trend Span",
+                                "extra_val": f"{bars_count} bars  •  Gap {gap_pct:+.1f}%",
+                                "trend_coords": trend_coords,
+                                "box_span": None,
+                            }
 
-                target_lvl = max(peak_price, curr["Close"] + 2.5 * risk)
-                rr = (target_lvl - curr["Close"]) / risk
-
+    # ---- PATTERN C: Institutional 20-Day High Pivot Breakout (High Conviction Flow) ----
+    if curr["Rel_Vol"] >= 1.45 and above_ema50 and above_long_ma and rs_vs_spy >= 1.5:
+        piv_df = sub_df.iloc[-21:-1]
+        piv_high = float(piv_df["High"].max())
+        piv_low = float(piv_df["Low"].min())
+        pct_above = ((curr["Close"] - piv_high) / piv_high) * 100
+        if prev["Close"] <= piv_high and 0.1 <= pct_above <= 5.0:
+            stop_lvl = float(sub_df.iloc[-6:-1]["Low"].min())
+            if stop_lvl >= curr["Close"] * 0.985:
+                stop_lvl = piv_low
+            risk = curr["Close"] - stop_lvl
+            if risk > 0:
+                target_lvl = curr["Close"] + 2.5 * risk
+                rr = 2.5
                 plot_df = sub_df.tail(140).reset_index(drop=True)
-                offset = len(plot_df) - len(recent)
-                trend_coords = [(peak_idx + offset, peak_price), (curr_idx + offset, trend_res)]
-
-                score = (curr["Rel_Vol"] * 20) + (rs_vs_spy * 1.5) + (rr * 5)
                 return {
-                    "score": score,
+                    "score": score_setup(curr, rs_vs_spy, rr, bonus=6.0),
                     "ticker": ticker,
-                    "pattern_he": "פריצת קו מגמה נקי (ללא שבירות)",
-                    "pattern_en": "CLEAN TRENDLINE",
+                    "pattern_he": "פריצת שיא 20 יום בעוצמה מוסדית",
+                    "pattern_en": "20D MOMENTUM PIVOT",
                     "plot_df": plot_df,
-                    "resistance": trend_res,
-                    "support": support_lvl,
+                    "resistance": piv_high,
+                    "support": piv_low,
                     "stop": stop_lvl,
                     "target": target_lvl,
                     "mcap": mcap,
                     "rs_spy": rs_vs_spy,
-                    "extra_label": "Trend Span",
-                    "extra_val": f"{bars_count} bars  •  RS vs SPY +{rs_vs_spy:.1f}%",
-                    "trend_coords": trend_coords,
+                    "trend_note": trend_label,
+                    "extra_label": "20D Range",
+                    "extra_val": f"{((piv_high - piv_low)/piv_low)*100:.1f}%  •  RS {rs_vs_spy:+.1f}%",
+                    "trend_coords": None,
                     "box_span": None,
                 }
 
@@ -598,16 +656,14 @@ def find_best_setup(ticker, sub_df, mcaps_cache, spy_20d_ret):
 
 def post_discord_json(payload):
     if not WEBHOOK_URL:
-        print("WEBHOOK_URL is not set!")
-        return
+        raise RuntimeError("DISCORD_WEBHOOK_URL environment variable is empty or missing!")
     r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
     r.raise_for_status()
 
 
 def send_alert(setup):
     if not WEBHOOK_URL:
-        print("WEBHOOK_URL is not set!")
-        return
+        raise RuntimeError("DISCORD_WEBHOOK_URL environment variable is empty or missing!")
 
     ticker = setup["ticker"]
     plot_df = setup["plot_df"]
@@ -622,6 +678,7 @@ def send_alert(setup):
     pct_above = ((price - resistance) / resistance) * 100
     rel_vol = float(curr["Rel_Vol"])
     atr = float(curr["ATR_Pct"])
+    rsi_val = float(curr["RSI"]) if pd.notna(curr["RSI"]) else 0.0
 
     stop_pct = ((stop - price) / price) * 100
     target_pct = ((target - price) / price) * 100
@@ -635,16 +692,16 @@ def send_alert(setup):
 
     table_lines = [
         "```",
-        f"{setup['pattern_en']:<24} •  Daily Long",
+        f"{setup['pattern_en']:<24} •  Score {setup['score']:.0f}",
         "──────────────────────────────────────",
         f"Price         ${price:.2f}",
         f"Market Cap    {format_mcap(mcap)}",
         f"Breakout Lvl  {resistance:.2f}   ▲ +{pct_above:.2f}%",
         f"Rel Volume    {rel_vol:.2f}x",
-        f"RS vs SPY     +{setup['rs_spy']:.1f}% (20d)",
-        f"ATR (Daily)   {atr:.2f}%  {atr_dot}",
+        f"RS vs SPY     {setup['rs_spy']:+.1f}% (20d)",
+        f"ATR / RSI     {atr:.2f}% {atr_dot}  |  RSI {rsi_val:.0f}",
         f"{setup['extra_label']:<13} {setup['extra_val']}",
-        f"Trend Filter  >EMA50 & >SMA200 ✓",
+        f"Trend Filter  {setup['trend_note']}",
         f"Entry         {price:.2f}",
         f"Stop          {stop:.2f}   ({stop_pct:.1f}%)",
         f"Target        {target:.2f}   (+{target_pct:.1f}%)",
@@ -713,14 +770,14 @@ if __name__ == "__main__":
 
     summary_lines = [
         f"📅 {now:%d-%m-%Y %H:%M} IL | תאריך נתונים אחרון: `{latest_date}`",
-        f"🔍 נסרקו: **{scanned_tickers}** מניות סחירות (`> $4B`) | נמצאו: **{len(setups)}** סטאפים נקיים",
+        f"🔍 נסרקו: **{scanned_tickers}** מניות סחירות (`> $4B`) | נמצאו: **{len(setups)}** פריצות איכותיות",
         f"📈 תשואת SPY ב-20 יום: `{spy_20d_ret:+.1f}%`",
     ]
     if top_setups:
-        tickers_str = ", ".join(s["ticker"] for s in top_setups)
-        summary_lines.append(f"🚀 נשלחים כעת **{len(top_setups)}** גרפים מובילים: `{tickers_str}`")
+        ranked_str = ", ".join(f"{s['ticker']} ({s['score']:.0f})" for s in top_setups)
+        summary_lines.append(f"🚀 נשלחים כעת **{len(top_setups)}** הגרפים המדורגים ראשונים: `{ranked_str}`")
     else:
-        summary_lines.append("🛡️ לא נמצאו היום פריצות VCP / קו מגמה נקיות שעומדות בכל תנאי המגמה והווליום (0 איתותי שווא).")
+        summary_lines.append("🛡️ לא נמצאו היום פריצות שעמדו בתנאי האיכות והנפח (שוק חלש / ללא פריצות נקיות).")
 
     post_discord_json({
         "embeds": [{
