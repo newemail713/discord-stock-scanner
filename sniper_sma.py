@@ -1,23 +1,18 @@
 #!/usr/bin/env python3
-"""SniperSMA - SMA 50/100/150/200 compression -> Discord webhook (Pro Sniper Filter).
+"""SniperSMA - SMA 50/100/150/200 Compression Scanner -> Clean Discord Embed Cards.
 
-A stock is "compressed" when its four moving averages (50/100/150/200, daily)
-all sit within MAX_SPREAD_PCT of each other, AND the price is within MAX_DIST_PCT
-of the cluster edge (true sniper proximity).
-  BREAKOUT = freshly broke out above the cluster today with high volume
-  INSIDE   = price inside the cluster
-  BULL     = price above the cluster within MAX_DIST_PCT (cluster = multiple support)
-  BEAR     = price below the cluster within MAX_DIST_PCT (cluster = multiple resistance)
-
-pip install yfinance pandas requests
-1. python sniper_sma.py
-   Test without sending (Windows cmd):  set DRY_RUN=1  &&  python sniper_sma.py
+Features:
+- Detects tight 4-SMA clusters (50 / 100 / 150 / 200) within MAX_SPREAD_PCT <= 2.0%.
+- Categorizes into BREAKOUT, INSIDE (provides BOTH Long & Short triggers!), BULL, and BEAR.
+- Filters Market Cap >= $4B (with manual check fallback if lookup fails).
+- Clean, isolated Discord Embed cards per stock (zero Hebrew-English text collision, clear spacing).
+- Removed noisy/contradictory sector analysis box.
+- Safe NL = chr(10) string handling.
 """
 import datetime as dt
 import json
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -28,40 +23,26 @@ import yfinance as yf
 WEBHOOK_URL = "https://discord.com/api/webhooks/1570178157703598090/mgw5DenTeirkt7exZwc-7QqjJ_BuO8MWXxmaWXnn_0NjirpLCHE86X7rsCrg3wwY9NOT"
 BOT_NAME = "SniperSMA"
 SMA_LENGTHS = (50, 100, 150, 200)
-MAX_SPREAD_PCT = 2.0   # (highest SMA - lowest SMA) / lowest SMA, in % (<=)
-MAX_DIST_PCT = 3.0     # max % distance of price from cluster edge (keeps it a true "toucher")
-VOL_MULT = 1.2         # volume >= 1.2x 20-day avg for fresh breakout detection
-BREADTH_PCT = 70       # report a sector when >= 70% of its stocks trend the same way
-MIN_SECTOR_SIZE = 5    # ...and only if the sector has at least this many stocks
-CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sectors_cache.json")
+MAX_SPREAD_PCT = 2.0        # (highest SMA - lowest SMA) / lowest SMA, in % (<=)
+MAX_DIST_PCT = 3.0          # max % distance of price from cluster edge
+VOL_MULT = 1.2              # volume >= 1.2x 20-day avg for fresh breakout detection
+MIN_MCAP = 4_000_000_000    # $4B minimum market cap
+NL = chr(10)
+
 try:
     TZ = ZoneInfo("Asia/Jerusalem")
-except Exception:  # Windows without tzdata -> use the PC clock
+except Exception:
     TZ = None
 
-SECTOR_HE = {
-    "Basic Materials": "חומרים", "Communication Services": "טלקומוניקציה",
-    "Consumer Cyclical": "צריכה מחזורית", "Consumer Defensive": "צריכה בסיסית",
-    "Energy": "אנרגיה", "Financial Services": "פיננסים", "Healthcare": "בריאות",
-    "Industrials": "תעשייה", "Real Estate": 'נדל"ן', "Technology": "טכנולוגיה",
-    "Utilities": "תשתיות", "Unknown": "לא ידוע",
-}
-# kind -> (where the price is relative to the SMA zone, market-direction remark)
-VERDICT = {
-    "BREAKOUT": ("פרץ מעל ", "פריצה טרייה בווליום"),
-    "BULL": ("מעל ", "תנועה חיובית בשוק"),
-    "BEAR": ("מתחת ל", "תנועה שלילית בשוק"),
-    "INSIDE": ("בתוך ", "ממתין לפריצה"),
-}
 SECTIONS = [
-    ("BREAKOUT", "🔥", "פריצה טרייה מעל הקלאסטר + ווליום"),
-    ("INSIDE", "🎯", "מחיר בתוך הקלאסטר"),
-    ("BULL", "📈", "קלאסטר = תמיכה מרובה (צמוד)"),
-    ("BEAR", "📉", "קלאסטר = התנגדות מרובה (צמוד)"),
+    ("BREAKOUT", "🔥", "פריצה טרייה מעל הקלאסטר + ווליום", 0x2ECC71),
+    ("INSIDE", "🎯", "מחיר בתוך הקלאסטר (מוכן לפריצה לשני הכיוונים)", 0xF1C40F),
+    ("BULL", "📈", "קלאסטר = תמיכה מרובה (לונג)", 0x27AE60),
+    ("BEAR", "📉", "קלאסטר = התנגדות מרובה (שורט)", 0xE74C3C),
 ]
 
 TICKERS = [
-    "A", "AA", "AAL", "AAOI", "AAON", "AAPL", "ABBV", "ABNB", "ABT", "ACGL",
+"A", "AA", "AAL", "AAOI", "AAON", "AAPL", "ABBV", "ABNB", "ABT", "ACGL",
 "ACI", "ACM", "ACN", "ADBE", "ADC", "ADI", "ADM", "ADP", "ADSK", "ADT",
 "AEE", "AEIS", "AEP", "AFG", "AFL", "AFRM", "AGCO", "AGNC", "AGO", "AHR",
 "AIG", "AIT", "AIZ", "AJG", "AKAM", "ALAB", "ALB", "ALGM", "ALGN", "ALK",
@@ -72,7 +53,7 @@ TICKERS = [
 "ASND", "ASTS", "ATI", "ATO", "ATR", "AU", "AUGO", "AUR", "AVAV", "AVGO",
 "AVT", "AVTR", "AVY", "AWI", "AWK", "AXON", "AXP", "AXS", "AXSM", "AXTA",
 "AYI", "AZO", "BA", "BAC", "BAH", "BALL", "BAM", "BAX", "BBIO", "BBWI",
-"BBY", "BC", "BDX", "BE", "BEN", "BEPC", "BF.A", "BF.B", "BFAM", "BG",
+"BBY", "BC", "BDX", "BE", "BEN", "BEPC", "BF.B", "BFAM", "BG",
 "BHF", "BIIB", "BILL", "BIO", "BIRK", "BJ", "BKNG", "BKR", "BLDR", "BLK",
 "BLSH", "BMNR", "BMRN", "BMY", "BNY", "BOKF", "BR", "BRK.B", "BRKR", "BRO",
 "BROS", "BRX", "BSX", "BSY", "BURL", "BWA", "BWXT", "BX", "BXP", "BYD",
@@ -96,30 +77,30 @@ TICKERS = [
 "ES", "ESAB", "ESI", "ESS", "ESTC", "ETN", "ETR", "ETSY", "EVR", "EVRG",
 "EW", "EWBC", "EXC", "EXE", "EXEL", "EXLS", "EXP", "EXPD", "EXPE", "EXR",
 "F", "FAF", "FANG", "FAST", "FBIN", "FCN", "FCNCA", "FCX", "FDS", "FDX",
-"FDXF", "FE", "FERG", "FFIV", "FHB", "FHN", "FICO", "FIG", "FIGR", "FIS",
+"FE", "FERG", "FFIV", "FHB", "FHN", "FICO", "FIG", "FIGR", "FIS",
 "FISV", "FITB", "FIVE", "FIX", "FLEX", "FLS", "FLUT", "FN", "FNB", "FND",
-"FNF", "FORM", "FOX", "FOXA", "FPS", "FR", "FRHC", "FRMI", "FRPT", "FRT",
-"FRVO", "FSLR", "FTAI", "FTNT", "FTV", "FWONA", "FWONK", "G", "GAP", "GD",
+"FNF", "FORM", "FOXA", "FPS", "FR", "FRHC", "FRMI", "FRPT", "FRT",
+"FRVO", "FSLR", "FTAI", "FTNT", "FTV", "FWONA", "G", "GAP", "GD",
 "GDDY", "GE", "GEHC", "GEN", "GEV", "GFL", "GFS", "GGG", "GH", "GILD",
 "GIS", "GL", "GLPI", "GLW", "GLXY", "GM", "GME", "GMED", "GNRC", "GNTX",
 "GOOG", "GOOGL", "GPC", "GPK", "GPN", "GRMN", "GS", "GSAT", "GTES", "GTLB",
 "GWRE", "GXO", "H", "HAL", "HALO", "HAS", "HAYW", "HBAN", "HCA", "HD",
-"HEI", "HEI.A", "HHH", "HIG", "HII", "HL", "HLI", "HLNE", "HLT", "HON",
-"HONA", "HPE", "HPQ", "HR", "HRB", "HRL", "HST", "HSY", "HUBB", "HUBS",
+"HEI", "HHH", "HIG", "HII", "HL", "HLI", "HLNE", "HLT", "HON",
+"HPE", "HPQ", "HR", "HRB", "HRL", "HST", "HSY", "HUBB", "HUBS",
 "HUM", "HWM", "HXL", "IBKR", "IBM", "ICE", "IDA", "IDXX", "IESC", "IEX",
-"IFF", "ILMN", "INCY", "INGM", "INGR", "INIO", "INSM", "INTC", "INTU", "INVH",
+"IFF", "ILMN", "INCY", "INGM", "INGR", "INSM", "INTC", "INTU", "INVH",
 "IONQ", "IONS", "IP", "IPGP", "IQV", "IR", "IRDM", "IREN", "IRM", "ISRG",
 "IT", "ITT", "ITW", "IVZ", "J", "JAN", "JAZZ", "JBHT", "JBL", "JBS",
-"JCI", "JEF", "JHX", "JKHY", "JLL", "JMKE", "JNJ", "JPM", "KBR", "KD",
+"JCI", "JEF", "JHX", "JKHY", "JLL", "JNJ", "JPM", "KBR", "KD",
 "KDP", "KEX", "KEY", "KEYS", "KHC", "KIM", "KKR", "KLAC", "KMB", "KMI",
 "KMX", "KNSL", "KNX", "KO", "KR", "KRC", "KRMN", "KTOS", "KVUE", "KVYO",
-"L", "LAD", "LAMR", "LAZ", "LBRDA", "LBRDK", "LBTYA", "LBTYK", "LDOS", "LEA",
-"LECO", "LEN", "LEN.B", "LFUS", "LH", "LHX", "LII", "LIN", "LINE", "LITE",
-"LKQ", "LLY", "LLYVA", "LLYVK", "LMT", "LNC", "LNG", "LNT", "LOAR", "LOPE",
+"L", "LAD", "LAMR", "LAZ", "LBRDA", "LBTYA", "LDOS", "LEA",
+"LECO", "LEN", "LFUS", "LH", "LHX", "LII", "LIN", "LINE", "LITE",
+"LKQ", "LLY", "LLYVA", "LMT", "LNC", "LNG", "LNT", "LOAR", "LOPE",
 "LOW", "LPLA", "LPX", "LRCX", "LSCC", "LSTR", "LULU", "LVS", "LW", "LYB",
-"LYFT", "LYV", "M", "MA", "MAA", "MANH", "MAR", "MAS", "MAT", "MBGL",
+"LYFT", "LYV", "M", "MA", "MAA", "MANH", "MAR", "MAS", "MAT",
 "MCD", "MCHP", "MCK", "MCO", "MDB", "MDGL", "MDLN", "MDLZ", "MDT", "MDU",
-"MEDP", "MET", "META", "MFP", "MGM", "MHK", "MIDD", "MKC", "MKL", "MKSI",
+"MEDP", "MET", "META", "MGM", "MHK", "MIDD", "MKC", "MKL", "MKSI",
 "MKTX", "MLM", "MMM", "MNST", "MO", "MOD", "MOH", "MORN", "MOS", "MP",
 "MPC", "MPT", "MPWR", "MRK", "MRNA", "MRP", "MRSH", "MRVL", "MS", "MSA",
 "MSFT", "MSI", "MSM", "MSTR", "MTB", "MTCH", "MTD", "MTDR", "MTG", "MTSI",
@@ -136,95 +117,119 @@ TICKERS = [
 "PSN", "PSX", "PTC", "PTEN", "PWR", "PYPL", "QCOM", "QDEL", "QGEN", "QRVO",
 "QS", "QSR", "R", "RACE", "RARE", "RBA", "RBC", "RBLX", "RCL", "RDDT",
 "RDN", "REG", "REGN", "REXR", "RF", "RGA", "RGEN", "RH", "RHI", "RHP",
-"RIG", "RIVN", "RJF", "RK", "RL", "RLI", "RMD", "RNG", "RNR", "ROIV",
-"ROK", "ROKU", "ROL", "ROP", "ROST", "RPM", "RRC", "RRX", "RS", "RSG",
-"RTX", "RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC", "SAM", "SARO", "SBAC",
-"SBUX", "SCCO", "SCHL", "SCHW", "SCI", "SEB", "SEE", "SEIC", "SF", "SFM",
-"SGI", "SHC", "SHEL", "SHW", "SIRI", "SITE", "SJM", "SKX", "SLB", "SLG",
-"SLGN", "SLM", "SM", "SMCI", "SMG", "SNA", "SNDR", "SNOW", "SNPS", "SNV",
-"SNX", "SO", "SOFI", "SON", "SPCX", "SPG", "SPGI", "SPOT", "SPR", "SPSC",
-"SR", "SRC", "SRPT", "SSB", "SSD", "SSNC", "ST", "STAG", "STE", "STLA",
-"STLD", "STM", "STT", "STWD", "STX", "STZ", "SUI", "SUN", "SW", "SWK",
-"SWKS", "SYF", "SYK", "SYY", "T", "TAP", "TDC", "TDG", "TDY", "TEAM",
-"TECH", "TEL", "TEM", "TER", "TFC", "TFX", "TGT", "THC", "THG", "THO",
-"TIGO", "TKO", "TKR", "TLN", "TMHC", "TMO", "TMUS", "TNL", "TOST", "TPG",
-"TPL", "TPR", "TPX", "TREX", "TRGP", "TRMB", "TRN", "TRNO", "TROW", "TRU",
-"TRV", "TSCO", "TSLA", "TSN", "TT", "TTD", "TTEK", "TTWO", "TW", "TWLO",
-"TXN", "TXRH", "TXT", "TYL", "U", "UAL", "UBER", "UDR", "UE", "UHAL",
-"UHAL.B", "UHS", "UI", "UL", "ULTA", "UNH", "UNM", "UNP", "UPS", "URI",
-"USB", "USFD", "UTHR", "V", "VAC", "VAL", "VEEV", "VFC", "VICI", "VIK",
-"VIRT", "VLO", "VMC", "VMI", "VNO", "VNOM", "VNT", "VOYA", "VRSK", "VRSN",
-"VRT", "VRTX", "VSCO", "VST", "VTR", "VTRS", "VVV", "VZ", "W", "WAB",
-"WAL", "WAT", "WBA", "WBD", "WBS", "WCC", "WCN", "WDAY", "WDC", "WEC",
+"RIG", "RIVN", "RJF", "RL", "RLI", "RMD", "RNG", "RNR", "ROIV", "ROK",
+"ROKU", "ROL", "ROP", "ROST", "RPM", "RRC", "RRX", "RS", "RSG", "RTX",
+"RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC", "SAM", "SARO", "SBAC", "SBUX",
+"SCCO", "SCHL", "SCHW", "SCI", "SEB", "SEIC", "SF", "SFM", "SGI", "SHC",
+"SHEL", "SHW", "SIRI", "SITE", "SJM", "SLB", "SLG", "SLGN", "SLM", "SM",
+"SMCI", "SMG", "SNA", "SNDR", "SNOW", "SNPS", "SNX", "SO", "SOFI", "SON",
+"SPCX", "SPG", "SPGI", "SPOT", "SPSC", "SR", "SRPT", "SSB", "SSD", "SSNC",
+"ST", "STAG", "STE", "STLA", "STLD", "STM", "STT", "STWD", "STX", "STZ",
+"SUI", "SUN", "SW", "SWK", "SWKS", "SYF", "SYK", "SYY", "T", "TAP",
+"TDC", "TDG", "TDY", "TEAM", "TEL", "TEM", "TER", "TFC", "TFX",
+"TGT", "THC", "THG", "THO", "TIGO", "TKO", "TKR", "TLN", "TMO", "TMUS",
+"TNL", "TOST", "TPG", "TPL", "TPR", "TREX", "TRGP", "TRMB", "TRN", "TRNO",
+"TROW", "TRU", "TRV", "TSCO", "TSLA", "TSN", "TT", "TTD", "TTEK", "TTWO",
+"TW", "TWLO", "TXN", "TXRH", "TXT", "TYL", "U", "UAL", "UBER", "UDR",
+"UE", "UHAL", "UHS", "UI", "UL", "ULTA", "UNH", "UNM", "UNP",
+"UPS", "URI", "USB", "USFD", "UTHR", "V", "VAC", "VAL", "VEEV", "VFC",
+"VICI", "VIK", "VIRT", "VLO", "VMC", "VMI", "VNO", "VNOM", "VNT", "VOYA",
+"VRSK", "VRSN", "VRT", "VRTX", "VST", "VTR", "VTRS", "VVV", "VZ", "W",
+"WAB", "WAL", "WAT", "WBD", "WBS", "WCC", "WCN", "WDAY", "WDC", "WEC",
 "WELL", "WEN", "WERN", "WEX", "WFC", "WFG", "WFRD", "WH", "WHR", "WING",
 "WK", "WLK", "WM", "WMB", "WMS", "WMT", "WOLF", "WOOF", "WPC", "WRB",
 "WSC", "WSM", "WSO", "WST", "WTFC", "WTM", "WTRG", "WTS", "WTW", "WU",
 "WWD", "WY", "WYNN", "XEL", "XOM", "XPO", "XRAY", "XYL", "XYZ", "YETI",
-"YUM", "Z", "ZBH", "ZBRA", "ZG", "ZION", "ZM", "ZS", "ZTS", "ZWS"
+"YUM", "Z", "ZBH", "ZBRA", "ZION", "ZM", "ZS", "ZTS", "ZWS",
+"CRM", "NOW", "NTAP", "DIS", "TJX", "SRE", "AVB", "EQR", "HOLX",
+"TSM", "ASML", "ARM", "SAP", "SHOP", "SONY", "MELI", "NU", "SE", "GRAB",
+"NVO", "AZN", "NVS", "SNY", "TM", "BABA", "PDD", "JD", "BIDU", "NIO",
+"XPEV", "LI", "HOOD", "HIMS", "NBIS", "SOUN", "UPST", "RKLB", "OKLO",
+"CCJ", "UEC", "JOBY", "ACHR", "MARA", "RIOT", "CLSK"
 ]
 
 
-# ---- data -------------------------------------------------------------------
+# ---- data & helpers ---------------------------------------------------------
 def yahoo(t):
-    """Yahoo writes class shares with a dash (BRK-B); TradingView with a dot (BRK.B)."""
     return t.replace(".", "-")
 
 
 def download(tickers, interval, period, chunk=100):
-    """Downloads in chunks so Yahoo doesn't throttle one huge request."""
     frames = []
     for i in range(0, len(tickers), chunk):
         part = [yahoo(t) for t in tickers[i:i + chunk]]
         if len(part) == 1:
-            part.append("SPY")  # keeps the multi-ticker column layout
+            part.append("SPY")
         frames.append(yf.download(part, period=period, interval=interval, group_by="ticker",
                                   auto_adjust=False, progress=False, threads=True))
     return pd.concat(frames, axis=1)
 
 
 def get(data, sym):
-    """One ticker's OHLCV table, or None if Yahoo returned nothing for it."""
     try:
         return data[sym].dropna()
     except KeyError:
         return None
 
 
-def load_sectors(tickers):
-    """Sector per ticker from Yahoo, cached in sectors_cache.json."""
+def get_market_cap(ticker):
     try:
-        with open(CACHE, encoding="utf-8") as f:
-            cache = json.load(f)
+        tk = yf.Ticker(yahoo(ticker))
+        mcap = getattr(tk.fast_info, "market_cap", None)
+        if mcap and mcap > 0:
+            return float(mcap)
+        info = tk.info
+        mcap = info.get("marketCap")
+        return float(mcap) if mcap and mcap > 0 else None
     except Exception:
-        cache = {}
-    missing = [t for t in tickers if t not in cache]
-    if missing:
-        print(f"Fetching sectors for {len(missing)} stocks (first run only)...")
+        return None
 
-        def fetch(t):
-            try:
-                return t, yf.Ticker(yahoo(t)).info.get("sector")
-            except Exception:
-                return t, None
 
-        with ThreadPoolExecutor(max_workers=5) as ex:
-            for t, sector in ex.map(fetch, missing):
-                if sector:  # failed lookups are retried on the next run
-                    cache[t] = sector
-        try:
-            with open(CACHE, "w", encoding="utf-8") as f:
-                json.dump(cache, f)
-        except Exception:
-            pass
-    return cache
+def format_mcap(mcap):
+    if mcap is None:
+        return "Unverified MCap"
+    if mcap >= 1e12:
+        return f"${mcap / 1e12:.2f}T"
+    return f"${mcap / 1e9:.1f}B"
+
+
+def calc_technicals(df):
+    close = df["Close"]
+    high = df["High"]
+    low = df["Low"]
+
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        high - low,
+        (high - prev_close).abs(),
+        (low - prev_close).abs()
+    ], axis=1).max(axis=1)
+    atr14 = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+
+    delta = close.diff()
+    up = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    dn = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rs = up / dn.replace(0, float("nan"))
+    rsi14 = float((100 - (100 / (1 + rs))).iloc[-1])
+
+    tp = (high + low + close) / 3.0
+    sma_tp = tp.rolling(20).mean()
+    mad = tp.rolling(20).apply(lambda x: abs(x - x.mean()).mean(), raw=True)
+    cci20 = float(((tp - sma_tp) / (0.015 * mad.replace(0, float("nan")))).iloc[-1])
+
+    return {
+        "atr": atr14 if pd.notna(atr14) else None,
+        "rsi": rsi14 if pd.notna(rsi14) else None,
+        "cci": cci20 if pd.notna(cci20) else None,
+    }
 
 
 # ---- scan -------------------------------------------------------------------
 def scan():
     data = download(TICKERS, "1d", "2y")
     found = {"BREAKOUT": [], "INSIDE": [], "BULL": [], "BEAR": []}
-    meta = {}   # stores spread%, dist%, sma50_rising, trigger/stop info per ticker
-    uptrend, scanned = {}, 0   # uptrend[t] = price above its SMA200
+    meta = {}
+    scanned = 0
 
     for t in TICKERS:
         df = get(data, yahoo(t))
@@ -242,19 +247,15 @@ def scan():
         avg_vol = float(df.Volume.iloc[-21:-1].mean())
         vol_ratio = float(cur.Volume) / avg_vol if avg_vol > 0 else 0.0
 
-        uptrend[t] = price > smas[-1]
-
         lo, hi = min(smas), max(smas)
         spread_pct = (hi - lo) / lo * 100
         if spread_pct > MAX_SPREAD_PCT:
             continue
 
-        # Calculate distance from cluster edge
         if price > hi:
             dist_pct = (price - hi) / hi * 100
             if dist_pct > MAX_DIST_PCT:
                 continue
-            # Check for fresh breakout: yesterday closed inside/below cluster + high volume today
             is_fresh_bo = (prev_close <= hi) and (vol_ratio >= VOL_MULT) and (cur.Close > cur.Open)
             kind = "BREAKOUT" if is_fresh_bo else "BULL"
         elif price < lo:
@@ -267,123 +268,162 @@ def scan():
             kind = "INSIDE"
 
         found[kind].append(t)
+        ind = calc_technicals(df)
         meta[t] = {
+            "price": price,
             "spread": spread_pct,
             "dist": dist_pct,
             "vol": vol_ratio,
             "rising": sma50_rising,
             "hi": hi,
             "lo": lo,
-            "trig": float(cur.High),
-            "stop": float(cur.Low),
+            "trig_hi": float(cur.High),
+            "trig_lo": float(cur.Low),
+            "ind": ind,
+            "mcap": None,
         }
 
-    # Sort each bucket from tightest compression (lowest spread%) first
-    for ts in found.values():
-        ts.sort(key=lambda t: meta[t]["spread"])
-    return found, meta, uptrend, scanned
+    # Filter matched candidates by Market Cap >= $4B (keep if None for manual check)
+    all_matched = [t for ts in found.values() for t in ts]
+    allowed = set()
+    for t in all_matched:
+        mcap = get_market_cap(t)
+        if mcap is not None and mcap < MIN_MCAP:
+            continue
+        meta[t]["mcap"] = mcap
+        allowed.add(t)
 
+    for k in found:
+        found[k] = [t for t in found[k] if t in allowed]
+        found[k].sort(key=lambda t: meta[t]["spread"])
 
-def sector_analysis(found, uptrend, sectors):
-    """Rule-based sector read-out: signals grouped by sector + sector breadth."""
-    by_sector = {}
-    for kind, ts in found.items():
-        for t in ts:
-            by_sector.setdefault(sectors.get(t, "Unknown"), {}).setdefault(kind, []).append(t)
-
-    lines = []
-    order = sorted(by_sector, key=lambda s: -sum(len(v) for v in by_sector[s].values()))
-    for sec in order:
-        name = SECTOR_HE.get(sec, sec)
-        for kind in ("BREAKOUT", "BULL", "BEAR", "INSIDE"):
-            ts = by_sector[sec].get(kind)
-            if ts:
-                pos, remark = VERDICT[kind]
-                noun = "מחירים" if len(ts) > 1 else "מחיר"
-                lines.append(f"• {name} — {', '.join(ts)}: {noun} {pos}אזור ה-SMA, {remark}.")
-        members = [t for t in uptrend if sectors.get(t) == sec]
-        if sec != "Unknown" and len(members) >= MIN_SECTOR_SIZE:
-            up = sum(uptrend[t] for t in members) / len(members) * 100
-            if 100 - up >= BREADTH_PCT:
-                lines.append(f"• {100 - up:.0f}% מהתעשייה {name} נמצאת במגמת ירידה.")
-            elif up >= BREADTH_PCT:
-                lines.append(f"• {up:.0f}% מהתעשייה {name} נמצאת במגמת עלייה.")
-    return lines
+    return found, meta, scanned
 
 
 # ---- Discord ----------------------------------------------------------------
 def post(payload):
     payload["username"] = BOT_NAME
     if os.environ.get("DRY_RUN"):
-        try:
-            print(json.dumps(payload, ensure_ascii=False, indent=1))
-        except UnicodeEncodeError:
-            print(json.dumps(payload, ensure_ascii=True, indent=1))
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
-    if "PASTE_YOUR" in WEBHOOK_URL:
-        raise SystemExit("Paste your webhook URL into WEBHOOK_URL at the top of the file.")
     while True:
         r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
-        if r.status_code == 429:  # rate limited
+        if r.status_code == 429:
             time.sleep(r.json().get("retry_after", 1))
             continue
         r.raise_for_status()
         return
 
 
-def chunks(items, n=250):  # keeps each message under Discord's 2000-char limit
-    for i in range(0, len(items), n):
-        yield items[i:i + n]
+def build_stock_embed(t, kind, m, color_hex):
+    """Clean, isolated LTR/RTL Discord Embed card per stock (zero text collision)."""
+    slope = "↗️ Rising 50SMA" if m["rising"] else "↘️ Falling 50SMA"
+    mcap_str = format_mcap(m["mcap"])
+    ind = m["ind"]
+    missing = []
+
+    if ind["atr"] is not None:
+        atr_txt = f"${ind['atr']:.2f} ({(ind['atr'] / m['price']) * 100:.1f}%)"
+    else:
+        atr_txt = "N/A"
+        missing.append("ATR")
+
+    rsi_txt = f"{ind['rsi']:.1f}" if ind["rsi"] is not None else "N/A"
+    if ind["rsi"] is None:
+        missing.append("RSI")
+
+    cci_txt = f"{ind['cci']:.0f}" if ind["cci"] is not None else "N/A"
+    if ind["cci"] is None:
+        missing.append("CCI")
+
+    lines = [
+        f"Price: `${m['price']:.2f}`  •  Cluster: `${m['lo']:.2f} - ${m['hi']:.2f}` (`{slope}`)",
+        f"`Spread: {m['spread']:.2f}%`  •  `Dist: {m['dist']:.2f}%`  •  `Vol: {m['vol']:.1f}x`",
+    ]
+
+    if kind == "INSIDE":
+        # Inside the cluster: show BOTH Long breakout trigger & Short breakdown trigger!
+        risk_l = max(m["trig_hi"] - m["lo"], 0.01)
+        tp_l = m["trig_hi"] + 2.0 * risk_l
+        risk_s = max(m["hi"] - m["trig_lo"], 0.01)
+        tp_s = max(m["trig_lo"] - 2.0 * risk_s, 0.01)
+        lines.append(f"🟢 **LONG:** Trig > `${m['trig_hi']:.2f}`  |  Stop < `${m['lo']:.2f}`  |  TP (2R): `${tp_l:.2f}`")
+        lines.append(f"🔴 **SHORT:** Trig < `${m['trig_lo']:.2f}`  |  Stop > `${m['hi']:.2f}`  |  TP (2R): `${tp_s:.2f}`")
+        tip_he = "המחיר דחוס בתוך 4 הממוצעים — כניסה אך ורק בפריצת הטריגר לכיוון הפריצה עם ווליום."
+    elif kind in ("BREAKOUT", "BULL"):
+        risk = max(m["trig_hi"] - m["lo"], 0.01)
+        tp1 = m["trig_hi"] + 1.5 * risk
+        tp2 = m["trig_hi"] + 2.5 * risk
+        lines.append(f"🟢 **LONG:** Trig > `${m['trig_hi']:.2f}`  |  Stop < `${m['lo']:.2f}`  |  Risk `${risk:.2f}`")
+        lines.append(f"🎯 **Targets:** TP1 (1.5R): `${tp1:.2f}`  |  TP2 (2.5R): `${tp2:.2f}`")
+        tip_he = "קלאסטר 4 הממוצעים משמש כרצפת תמיכה — מימוש חלקי ב-TP1 והעברת סטופ לכניסה."
+    else:
+        risk = max(m["hi"] - m["trig_lo"], 0.01)
+        tp1 = max(m["trig_lo"] - 1.5 * risk, 0.01)
+        tp2 = max(m["trig_lo"] - 2.5 * risk, 0.01)
+        lines.append(f"🔴 **SHORT:** Trig < `${m['trig_lo']:.2f}`  |  Stop > `${m['hi']:.2f}`  |  Risk `${risk:.2f}`")
+        lines.append(f"🎯 **Targets:** TP1 (1.5R): `${tp1:.2f}`  |  TP2 (2.5R): `${tp2:.2f}`")
+        tip_he = "קלאסטר 4 הממוצעים משמש כתקרת התנגדות — כיסוי חלקי ב-TP1 והורדת סטופ לכניסה."
+
+    lines.append(f"📊 `ATR(14): {atr_txt}`  •  `RSI(14): {rsi_txt}`  •  `CCI(20): {cci_txt}`")
+    lines.append(f"💡 {tip_he}")
+
+    if missing or m["mcap"] is None:
+        warn_items = ([] if m["mcap"] is not None else ["MCap"]) + missing
+        lines.append(f"⚠️ **לבדיקה ידנית — חסר נתון:** `{', '.join(warn_items)}`")
+
+    return {
+        "title": f"{t}  ({mcap_str})  —  {kind}",
+        "description": NL.join(lines),
+        "color": color_hex,
+    }
 
 
 def main():
-    found, meta, uptrend, scanned = scan()
+    found, meta, scanned = scan()
     total = sum(len(v) for v in found.values())
     now = dt.datetime.now(TZ)
 
-    desc = (f"📅 {now:%d-%m-%Y %H:%M}"
-            f"**{scanned}** מניות נסרקו · **{total}** צמודות לכיווץ (Spread ≤ {MAX_SPREAD_PCT:.1f}% | Dist ≤ {MAX_DIST_PCT:.1f}%)"
-            f"כל 4 הממוצעים (50/100/150/200) דחוסים — ללא סינון מחיר.")
+    summary_lines = [
+        f"📅 {now:%d-%m-%Y}  ⏰ {now:%H:%M} IL",
+        f"🔍 **נסרקו:** `{scanned}` מניות  |  **צמודות לכיווץ ($4B+):** `{total}`",
+        f"📐 **תנאים:** `SMA 50/100/150/200` · `Spread ≤ {MAX_SPREAD_PCT:.1f}%` · `Dist ≤ {MAX_DIST_PCT:.1f}%` · `MCap ≥ $4B`",
+    ]
     if not total:
-        desc += "אין כרגע מניות בכיווץ בטווח המרחק המוגדר."
+        summary_lines.append("🛡️ אין כרגע מניות בכיווץ בטווח המרחק המוגדר.")
+
     post({"embeds": [{
-        "title": "🗜️ SniperSMA — 50 / 100 / 150 / 200 (Pro)",
-        "description": desc,
+        "title": "🗜️ SniperSMA — 50 / 100 / 150 / 200 (Pro $4B+)",
+        "description": NL.join(summary_lines),
         "color": 0xF1C40F,
-        "footer": {"text": "Strat Ninja • SMA Compression"},
+        "footer": {"text": "Strat Ninja • Clean Cards (No Sector Noise)"},
     }]})
+
     if not total:
         return
 
-    for kind, emoji, note in SECTIONS:
+    divider = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    for kind, emoji, note, color_hex in SECTIONS:
         ts = found[kind]
         if not ts:
             continue
-        for i, part in enumerate(chunks(ts)):
-            head = f"{emoji} **{kind}** — {len(ts)} · {note}" if i == 0 else ""
-            tv_block = f"```{','.join(part)}```"
-            details = []
-            for t in part[:20]:
-                m = meta[t]
-                slope = "↗️" if m["rising"] else "↘️"
-                if kind in ("BREAKOUT", "BULL", "INSIDE"):
-                    details.append(
-                        f"• **{t}** {slope} | Spread `{m['spread']:.2f}%` | Dist `{m['dist']:.2f}%` | Vol `{m['vol']:.1f}x` | Trig > `{m['trig']:.2f}` | Stop < `{m['lo']:.2f}`"
-                    )
-                else:
-                    details.append(
-                        f"• **{t}** {slope} | Spread `{m['spread']:.2f}%` | Dist `{m['dist']:.2f}%` | Vol `{m['vol']:.1f}x` | Trig < `{m['stop']:.2f}` | Stop > `{m['hi']:.2f}`"
-                    )
-            post({"content": f"{head}{tv_block}" + "".join(details)})
 
-    lines = sector_analysis(found, uptrend, load_sectors(TICKERS))
-    if lines:
-        post({"embeds": [{
-            "title": "🤖 ניתוח סקטוריאלי",
-            "description": "".join(lines)[:4000],
-            "color": 0xF1C40F,
-            "footer": {"text": "Strat Ninja • SMA Compression"},
-        }]})
+        # Clear section header + copy-paste TradingView ticker block
+        tv_block = f"```{','.join(ts)}```"
+        post({"content": f"{divider}{NL}{emoji} **{kind} ({len(ts)})**  |  {note}{NL}{tv_block}"})
+
+        # Send clean Embed cards in batches of 5 (keeps each card isolated & readable)
+        embeds_batch = []
+        for t in ts:
+            embeds_batch.append(build_stock_embed(t, kind, meta[t], color_hex))
+            if len(embeds_batch) == 5:
+                post({"embeds": embeds_batch})
+                embeds_batch = []
+                time.sleep(0.8)
+
+        if embeds_batch:
+            post({"embeds": embeds_batch})
 
 
 if __name__ == "__main__":
