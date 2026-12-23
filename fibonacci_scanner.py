@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""StratNinja Fibonacci Retracement Scanner (Pro Filtered) -> Discord webhook.
-
-Upgrades included:
-1. Clean Discord Embed Cards per stock (eliminates RTL/LTR text collision and messy lines).
-2. Updated 1,025-ticker institutional universe (includes SPCX, GOOG, TSM, ARM, HOOD, RKLB, etc.).
-3. Noise reduction (proximity <= 0.8%, close within 1.8%, requires SMA200 trend OR Vol >= 1.2x).
-4. Market Cap filter (>= $4B) checked ONLY on candidates, with manual review fallback.
-5. Full Technical Trade Card per ticker: ATR(14), RSI(14), CCI(20), 150 SMA, and Fib Targets.
-"""
+"""StratNinja Fibonacci Retracement Scanner (Pro Filtered - 50% & 61.8% Focus) -> Discord webhook."""
 import datetime as dt
 import json
 import os
@@ -21,7 +13,7 @@ import requests
 import yfinance as yf
 
 # ---- settings ---------------------------------------------------------------
-WEBHOOK_URL = "https://discord.com/api/webhooks/1579629217866584114/JxJ86uSZihOlHajMOVkGz-VqrkEgc3DqppPhM0OiXMNknHJ0e1iDxYBxiXMGtUxbPFex"
+WEBHOOK_URL = "https://discord.com"
 BOT_NAME = "StratNinja_Fibonacci"
 MIN_PRICE, MAX_PRICE = 5, 2000
 MIN_MCAP = 4_000_000_000
@@ -31,6 +23,8 @@ FIB_LEVELS = (0.382, 0.500, 0.618)
 PROXIMITY_PCT = 0.8
 MAX_CLOSE_DIST_PCT = 1.8
 VOL_MULT = 1.2
+MIN_TREND_VOL = 0.85
+FIB382_MIN_VOL = 1.3
 CLOSE_STRENGTH = 0.55
 NL = chr(10)
 
@@ -42,13 +36,13 @@ except Exception:
 SIDES = {
     "LONG": (
         "🟢",
-        0x2ECC71,
-        "📈 **לונג** = תיקון פיבונאצ'י (38.2% / 50% / 61.8%) למהלך עולה + בר היפוך ירוק",
+        0x57F287,
+        "לונג = תיקון פיבונאצ'י עמוק (50% / 61.8% או 38.2% בווליום חזק) + בר היפוך ירוק",
     ),
     "SHORT": (
         "🔴",
-        0xE74C3C,
-        "📉 **שורט** = תיקון פיבונאצ'י (38.2% / 50% / 61.8%) למהלך יורד + בר היפוך אדום",
+        0xED4245,
+        "שורט = תיקון פיבונאצ'י עמוק (50% / 61.8% או 38.2% בווליום חזק) + בר היפוך אדום",
     ),
 }
 
@@ -106,60 +100,59 @@ TICKERS = [
     "JBL", "JBS", "JCI", "JD", "JEF", "JHX", "JKHY", "JLL", "JMKE", "JNJ",
     "JOBY", "JPM", "KBR", "KD", "KDP", "KEX", "KEY", "KEYS", "KHC", "KIM",
     "KKR", "KLAC", "KMB", "KMI", "KMX", "KNSL", "KNX", "KO", "KR", "KRC",
-    "KRMN", "KTOS", "KVUE", "KVYO", "L", "LAD", "LAMR", "LAZ", "LBRDA", "LBTYA",
-    "LDOS", "LEA", "LECO", "LEN", "LFUS", "LH", "LHX", "LI", "LII", "LIN",
-    "LINE", "LITE", "LKQ", "LLY", "LLYVA", "LMT", "LNC", "LNG", "LNT", "LOAR",
-    "LOPE", "LOW", "LPLA", "LPX", "LRCX", "LSCC", "LSTR", "LULU", "LVS", "LW",
-    "LYB", "LYFT", "LYV", "M", "MA", "MAA", "MANH", "MAR", "MARA", "MAS",
-    "MAT", "MBGL", "MCD", "MCHP", "MCK", "MCO", "MDB", "MDGL", "MDLN", "MDLZ",
-    "MDT", "MDU", "MEDP", "MELI", "MET", "META", "MFP", "MGM", "MHK", "MIDD",
-    "MKC", "MKL", "MKSI", "MKTX", "MLM", "MMM", "MNST", "MO", "MOD", "MOH",
-    "MORN", "MOS", "MP", "MPC", "MPT", "MPWR", "MRK", "MRNA", "MRP", "MRSH",
-    "MRVL", "MS", "MSA", "MSFT", "MSI", "MSM", "MSTR", "MTB", "MTCH", "MTD",
-    "MTDR", "MTG", "MTSI", "MTZ", "MU", "NBIS", "NBIX", "NCLH", "NDAQ", "NDSN",
-    "NEE", "NEM", "NET", "NEU", "NFG", "NFLX", "NI", "NIO", "NKE", "NLY",
-    "NOC", "NOW", "NRG", "NSC", "NTAP", "NTRA", "NTRS", "NU", "NUE", "NVDA",
-    "NVO", "NVR", "NVS", "NVST", "NWL", "NXPI", "NYT", "O", "OC", "ODFL",
-    "OGE", "OGN", "OHI", "OKE", "OKLO", "OKTA", "OLED", "OLLI", "OLN", "OMC",
-    "OMF", "ON", "ONB", "ONTO", "ORCL", "ORI", "ORLY", "OSK", "OTIS", "OVV",
-    "OWL", "OXY", "OZK", "P", "PAG", "PANW", "PATH", "PAYC", "PAYX", "PB",
-    "PBF", "PCAR", "PCG", "PCOR", "PCTY", "PDD", "PEG", "PEGA", "PEN", "PENN",
-    "PEP", "PFE", "PFG", "PFGC", "PG", "PGR", "PH", "PHM", "PII", "PINC",
-    "PINS", "PKG", "PLAB", "PLD", "PLNT", "PLTR", "PM", "PNC", "PNFP", "PNR",
-    "PNW", "PODD", "POOL", "POST", "PPC", "PPG", "PPL", "PR", "PRGO", "PRI",
-    "PRU", "PSA", "PSN", "PSX", "PTC", "PTEN", "PWR", "PYPL", "QCOM", "QDEL",
-    "QGEN", "QRVO", "QS", "QSR", "R", "RACE", "RARE", "RBA", "RBC", "RBLX",
-    "RCL", "RDDT", "RDN", "REG", "REGN", "REXR", "RF", "RGA", "RGEN", "RH",
-    "RHI", "RHP", "RIG", "RIOT", "RIVN", "RJF", "RKLB", "RL", "RLI", "RMD",
-    "RNG", "RNR", "ROIV", "ROK", "ROKU", "ROL", "ROP", "ROST", "RPM", "RRC",
-    "RRX", "RS", "RSG", "RTX", "RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC",
-    "SAM", "SAP", "SARO", "SBAC", "SBUX", "SCCO", "SCHL", "SCHW", "SCI", "SE",
-    "SEB", "SEIC", "SF", "SFM", "SGI", "SHC", "SHEL", "SHOP", "SHW", "SIRI",
-    "SITE", "SJM", "SLB", "SLG", "SLGN", "SLM", "SM", "SMCI", "SMG", "SNA",
-    "SNDR", "SNOW", "SNPS", "SNX", "SNY", "SO", "SOFI", "SON", "SONY", "SOUN",
-    "SPCX", "SPG", "SPGI", "SPOT", "SPSC", "SR", "SRE", "SRPT", "SSB", "SSD",
-    "SSNC", "ST", "STAG", "STE", "STLA", "STLD", "STM", "STT", "STWD", "STX",
-    "STZ", "SUI", "SUN", "SW", "SWK", "SWKS", "SYF", "SYK", "SYY", "T",
-    "TAP", "TDC", "TDG", "TDY", "TEAM", "TECH", "TEL", "TEM", "TER", "TFC",
-    "TFX", "TGT", "THC", "THG", "THO", "TIGO", "TJX", "TKO", "TKR", "TLN",
-    "TM", "TMO", "TMUS", "TNL", "TOST", "TPG", "TPL", "TPR", "TREX", "TRGP",
-    "TRMB", "TRN", "TRNO", "TROW", "TRU", "TRV", "TSCO", "TSLA", "TSM", "TSN",
-    "TT", "TTD", "TTEK", "TTWO", "TW", "TWLO", "TXN", "TXRH", "TXT", "TYL",
-    "U", "UAL", "UBER", "UDR", "UE", "UEC", "UHAL", "UHS", "UI", "UL",
-    "ULTA", "UNH", "UNM", "UNP", "UPS", "UPST", "URI", "USB", "USFD", "UTHR",
-    "V", "VAC", "VAL", "VEEV", "VFC", "VICI", "VIK", "VIRT", "VLO", "VMC",
-    "VMI", "VNO", "VNOM", "VNT", "VOYA", "VRSK", "VRSN", "VRT", "VRTX", "VST",
-    "VTR", "VTRS", "VVV", "VZ", "W", "WAB", "WAL", "WAT", "WBD", "WBS",
-    "WCC", "WCN", "WDAY", "WDC", "WEC", "WELL", "WEN", "WERN", "WEX", "WFC",
-    "WFG", "WFRD", "WH", "WHR", "WING", "WK", "WLK", "WM", "WMB", "WMS",
-    "WMT", "WOLF", "WOOF", "WPC", "WRB", "WSC", "WSM", "WSO", "WST", "WTFC",
-    "WTM", "WTRG", "WTS", "WTW", "WU", "WWD", "WY", "WYNN", "XEL", "XOM",
-    "XPEV", "XPO", "XRAY", "XYL", "XYZ", "YETI", "YUM", "Z", "ZBH", "ZBRA",
-    "ZION", "ZM", "ZS", "ZTS", "ZWS",
+    "KRMN", "KTOS", "KVYO", "L", "LAD", "LAMR", "LAZ", "LBRDA", "LBTYA", "LDOS",
+    "LEA", "LECO", "LEN", "LFUS", "LH", "LHX", "LI", "LII", "LIN", "LINE",
+    "LITE", "LKQ", "LLY", "LLYVA", "LMT", "LNC", "LNG", "LNT", "LOAR", "LOPE",
+    "LOW", "LPLA", "LPX", "LRCX", "LSCC", "LSTR", "LULU", "LVS", "LW", "LYB",
+    "LYFT", "LYV", "M", "MA", "MAA", "MANH", "MAR", "MARA", "MAS", "MAT",
+    "MBGL", "MCD", "MCHP", "MCK", "MCO", "MDB", "MDGL", "MDLN", "MDLZ", "MDT",
+    "MDU", "MEDP", "MELI", "MET", "META", "MFP", "MGM", "MHK", "MIDD", "MKC",
+    "MKL", "MKSI", "MKTX", "MLM", "MMM", "MNST", "MO", "MOD", "MOH", "MORN",
+    "MOS", "MP", "MPC", "MPT", "MPWR", "MRK", "MRNA", "MRP", "MRSH", "MRVL",
+    "MS", "MSA", "MSFT", "MSI", "MSM", "MSTR", "MTB", "MTCH", "MTD", "MTDR",
+    "MTG", "MTSI", "MTZ", "MU", "NBIS", "NBIX", "NCLH", "NDAQ", "NDSN", "NEE",
+    "NEM", "NET", "NEU", "NFG", "NFLX", "NI", "NIO", "NKE", "NLY", "NOC",
+    "NOW", "NRG", "NSC", "NTAP", "NTRA", "NTRS", "NU", "NUE", "NVDA", "NVO",
+    "NVR", "NVS", "NVST", "NWL", "NXPI", "NYT", "O", "OC", "ODFL", "OGE",
+    "OGN", "OHI", "OKE", "OKLO", "OKTA", "OLED", "OLLI", "OLN", "OMC", "OMF",
+    "ON", "ONB", "ONTO", "ORCL", "ORI", "ORLY", "OSK", "OTIS", "OVV", "OWL",
+    "OXY", "OZK", "P", "PAG", "PANW", "PATH", "PAYC", "PAYX", "PB", "PBF",
+    "PCAR", "PCG", "PCOR", "PCTY", "PDD", "PEG", "PEGA", "PEN", "PENN", "PEP",
+    "PFE", "PFG", "PFGC", "PG", "PGR", "PH", "PHM", "PII", "PINC", "PINS",
+    "PKG", "PLAB", "PLD", "PLNT", "PLTR", "PM", "PNC", "PNFP", "PNR", "PNW",
+    "PODD", "POOL", "POST", "PPC", "PPG", "PPL", "PR", "PRGO", "PRI", "PRU",
+    "PSA", "PSN", "PSX", "PTC", "PTEN", "PWR", "PYPL", "QCOM", "QDEL", "QGEN",
+    "QS", "QSR", "R", "RACE", "RARE", "RBA", "RBC", "RBLX", "RCL", "RDDT",
+    "RDN", "REG", "REGN", "REXR", "RF", "RGA", "RGEN", "RH", "RHI", "RHP",
+    "RIG", "RIOT", "RIVN", "RJF", "RKLB", "RL", "RLI", "RMD", "RNG", "RNR",
+    "ROIV", "ROK", "ROKU", "ROL", "ROP", "ROST", "RPM", "RRC", "RRX", "RS",
+    "RSG", "RTX", "RVMD", "RVTY", "RYAN", "RYN", "SAIA", "SAIC", "SAM", "SAP",
+    "SARO", "SBAC", "SBUX", "SCCO", "SCHL", "SCHW", "SCI", "SE", "SEB", "SEIC",
+    "SF", "SFM", "SGI", "SHC", "SHEL", "SHOP", "SHW", "SIRI", "SITE", "SJM",
+    "SLB", "SLG", "SLGN", "SLM", "SM", "SMCI", "SMG", "SNA", "SNDR", "SNOW",
+    "SNPS", "SNX", "SNY", "SO", "SOFI", "SON", "SONY", "SOUN", "SPCX", "SPG",
+    "SPGI", "SPOT", "SPSC", "SR", "SRE", "SRPT", "SSB", "SSD", "SSNC", "ST",
+    "STAG", "STE", "STLA", "STLD", "STM", "STT", "STWD", "STX", "STZ", "SUI",
+    "SUN", "SW", "SWK", "SWKS", "SYF", "SYK", "SYY", "T", "TAP", "TDC",
+    "TDG", "TDY", "TEAM", "TECH", "TEL", "TEM", "TER", "TFC", "TFX", "TGT",
+    "THC", "THG", "THO", "TIGO", "TJX", "TKO", "TKR", "TLN", "TM", "TMO",
+    "TMUS", "TNL", "TOST", "TPG", "TPL", "TPR", "TREX", "TRGP", "TRMB", "TRN",
+    "TRNO", "TROW", "TRU", "TRV", "TSCO", "TSLA", "TSM", "TSN", "TT", "TTD",
+    "TTEK", "TTWO", "TW", "TWLO", "TXN", "TXRH", "TXT", "TYL", "U", "UAL",
+    "UBER", "UDR", "UE", "UEC", "UHAL", "UHS", "UI", "UL", "ULTA", "UNH",
+    "UNM", "UNP", "UPS", "UPST", "URI", "USB", "USFD", "UTHR", "V", "VAC",
+    "VAL", "VEEV", "VFC", "VICI", "VIK", "VIRT", "VLO", "VMC", "VMI", "VNO",
+    "VNOM", "VNT", "VOYA", "VRSK", "VRSN", "VRT", "VRTX", "VST", "VTR", "VTRS",
+    "VVV", "VZ", "W", "WAB", "WAL", "WAT", "WBS", "WCC", "WCN", "WDAY",
+    "WDC", "WEC", "WELL", "WEN", "WERN", "WEX", "WFC", "WFG", "WFRD", "WH",
+    "WHR", "WING", "WK", "WLK", "WM", "WMB", "WMS", "WMT", "WOLF", "WOOF",
+    "WPC", "WRB", "WSC", "WSM", "WSO", "WST", "WTFC", "WTM", "WTRG", "WTS",
+    "WTW", "WU", "WWD", "WY", "WYNN", "XEL", "XOM", "XPEV", "XPO", "XRAY",
+    "XYL", "XYZ", "YETI", "YUM", "Z", "ZBH", "ZBRA", "ZION", "ZM", "ZS",
+    "ZTS", "ZWS",
 ]
 
 
-# ---- data & indicators ------------------------------------------------------
 def yahoo(t):
     return t.replace(".", "-")
 
@@ -233,22 +226,6 @@ def fetch_mcap(tickers):
     return results
 
 
-def fib_hebrew_tip(r):
-    """Pure Hebrew tip with zero English brackets/symbols to keep RTL clean."""
-    side = r["side"]
-    rsi = r["rsi"]
-
-    if side == "LONG":
-        if pd.notna(rsi) and rsi >= 68:
-            return "תיקון פיבונאצ'י ירוק אך המומנטום מתוח — מומלץ לממש חלק ראשון ביעד הראשון ולהוביל סטופ."
-        return "היפוך איכותי מתוך רמת פיבונאצ'י במגמה עולה — כניסה מעל הטריגר ומימוש מדורג לעבר שיא הסווינג."
-    else:
-        if pd.notna(rsi) and rsi <= 32:
-            return "תיקון פיבונאצ'י אדום במכירת יתר — מומלץ לכסות חלק ראשון ביעד הראשון ולהוביל סטופ."
-        return "דחייה איכותית מרמת פיבונאצ'י במגמה יורדת — כניסה מתחת לטריגר ומימוש מדורג לעבר שפל הסווינג."
-
-
-# ---- Fibonacci & Reversal logic ---------------------------------------------
 def find_last_swing(df, n=SWING_BARS):
     highs = df.High.values[:-1]
     lows = df.Low.values[:-1]
@@ -343,12 +320,18 @@ def analyze_ticker(df):
     avg_vol = float(df.Volume.iloc[-21:-1].mean())
     vol_ratio = float(cur.Volume / avg_vol) if avg_vol > 0 else 1.0
     high_vol = vol_ratio >= VOL_MULT
+
+    # 38.2% shallow retracement requires strong volume confirmation (>= 1.3x)
+    if matched_fib < 0.45 and vol_ratio < FIB382_MIN_VOL:
+        return None
+
     sma200 = float(df.Close.iloc[-200:].mean()) if len(df) >= 200 else None
     with_trend = False
     if sma200 is not None:
         with_trend = (price > sma200) if side == "LONG" else (price < sma200)
 
-    if not (with_trend or high_vol):
+    # Require SMA200 alignment with at least 0.85x vol, OR strong volume >= 1.2x
+    if not ((with_trend and vol_ratio >= MIN_TREND_VOL) or high_vol):
         return None
 
     ind = calc_indicators(df)
@@ -399,11 +382,16 @@ def scan():
         found[r["side"]].append(r)
 
     for side in ("LONG", "SHORT"):
-        found[side].sort(key=lambda r: (not (r["trend"] and r["high_vol"]), not r["trend"], not r["high_vol"], -r["fib"]))
+        found[side].sort(
+            key=lambda r: (
+                not (r["trend"] and r["high_vol"]),
+                -r["fib"],
+                -r["vol"],
+            )
+        )
     return found, scanned
 
 
-# ---- Discord ----------------------------------------------------------------
 def post(payload):
     payload["username"] = BOT_NAME
     if os.environ.get("DRY_RUN"):
@@ -418,49 +406,66 @@ def post(payload):
         return
 
 
-def build_stock_embed(r, color):
+def format_mcap(r):
+    if r["mcap_missing"] or not r["mcap"]:
+        return "Manual Check ⚠️"
+    if r["mcap"] >= 1e12:
+        return f"${r['mcap'] / 1e12:.2f}T"
+    return f"${r['mcap'] / 1e9:.1f}B"
+
+
+def build_stock_embed(r):
     side = r["side"]
-    risk = abs(r["trig"] - r["stop"])
-    risk_pct = (risk / r["trig"] * 100) if r["trig"] > 0 else 0.0
+    trig = r["trig"]
+    stop = r["stop"]
+    swing_target = r["swing_target"]
+    risk = abs(trig - stop)
+    risk_pct = (risk / trig * 100) if trig > 0 else 0.0
+    atr = r["atr"]
+    rsi = r["rsi"]
+    cci = r["cci"]
 
-    mcap_str = f"${r['mcap'] / 1e9:.1f}B" if not r["mcap_missing"] else "Check MCap"
-    trend_badge = "With SMA200" if r["trend"] else "Counter-Trend"
-
-    atr_str = f"${r['atr']:.2f} ({r['atr'] / r['price'] * 100:.1f}%)" if pd.notna(r["atr"]) else "N/A"
-    rsi_str = f"{r['rsi']:.0f}" if pd.notna(r["rsi"]) else "N/A"
-    cci_str = f"{r['cci']:.0f}" if pd.notna(r["cci"]) else "N/A"
-
-    if r["sma150"] is not None:
-        rel_150 = "Above 150SMA" if r["price"] > r["sma150"] else "Below 150SMA"
-        sma150_str = f"{rel_150} (${r['sma150']:.2f})"
-    else:
-        sma150_str = "150SMA N/A"
+    badges = [f"Fib {r['fib']:.1f}%"]
+    if r["trend"]:
+        badges.append("With SMA200")
+    if r["high_vol"]:
+        badges.append(f"Vol {r['vol']:.1f}x")
+    badges.append(f"MCap {format_mcap(r)}")
 
     if side == "LONG":
-        tp1 = r["trig"] + 1.5 * risk
-        tp2 = r["swing_target"]
-        setup_line = f"Trig > ${r['trig']:.2f}  |  Stop < ${r['stop']:.2f}  |  Risk ${risk:.2f} ({risk_pct:.1f}%)"
+        color = 0x2ECC71
+        tp1 = trig + 1.5 * risk
+        setup_line = f"**Setup:** `Trig > ${trig:.2f}`  |  `Stop < ${stop:.2f}`  |  Risk `${risk:.2f}` (`{risk_pct:.1f}%`)"
+        tp_line = f"**Targets:** `TP1 (1.5R): ${tp1:.2f}`  |  `Swing Target (0%): ${swing_target:.2f}`"
     else:
-        tp1 = max(r["trig"] - 1.5 * risk, 0.01)
-        tp2 = r["swing_target"]
-        setup_line = f"Trig < ${r['trig']:.2f}  |  Stop > ${r['stop']:.2f}  |  Risk ${risk:.2f} ({risk_pct:.1f}%)"
+        color = 0xE74C3C
+        tp1 = max(trig - 1.5 * risk, 0.01)
+        setup_line = f"**Setup:** `Trig < ${trig:.2f}`  |  `Stop > ${stop:.2f}`  |  Risk `${risk:.2f}` (`{risk_pct:.1f}%`)"
+        tp_line = f"**Targets:** `TP1 (1.5R): ${tp1:.2f}`  |  `Swing Target (0%): ${swing_target:.2f}`"
 
-    targets_line = f"TP1 (1.5R): ${tp1:.2f}  |  Swing Target (0%): ${tp2:.2f}"
-    ind_line = f"ATR: {atr_str} | RSI: {rsi_str} | CCI: {cci_str} | {sma150_str}"
+    atr_str = f"${atr:.2f} ({atr / r['price'] * 100:.1f}%)" if pd.notna(atr) else "N/A"
+    rsi_str = f"{rsi:.0f}" if pd.notna(rsi) else "N/A"
+    cci_str = f"{cci:.0f}" if pd.notna(cci) else "N/A"
+    if r["sma150"] is not None:
+        sma_rel = "Above" if r["price"] > r["sma150"] else "Below"
+        sma_str = f"{sma_rel} 150SMA (${r['sma150']:.2f})"
+    else:
+        sma_str = "150SMA N/A"
 
-    desc_lines = [
-        f"**Price:** `${r['price']:,.2f}`  |  **Fib {r['fib']:.1f}%:** `${r['fib_px']:,.2f}`  |  **Vol:** `{r['vol']:.1f}x`",
-        f"**Setup:** `{setup_line}`",
-        f"**Targets:** `{targets_line}`",
-        f"**Indicators:** `{ind_line}`",
-        f"💡 {fib_hebrew_tip(r)}",
-    ]
+    ind_line = f"**Indicators:** `ATR: {atr_str}` | `RSI: {rsi_str}` | `CCI: {cci_str}` | `{sma_str}`"
+    tip_line = "💡 היפוך איכותי מתוך רמת פיבונאצ'י עמוקה — כניסה מעל הטריגר ומימוש מדורג לעבר שיא הסווינג."
     if r["mcap_missing"]:
-        desc_lines.append("⚠️ נדרשת בדיקה ידנית של שווי השוק")
+        tip_line += f"{NL}⚠️ לבדיקה ידנית: לא אומת שווי שוק."
 
     return {
-        "title": f"{side} | {r['t']}  •  Fib {r['fib']:.1f}%  •  {trend_badge}  •  MCap {mcap_str}",
-        "description": NL.join(desc_lines),
+        "title": f"{side} | {r['t']}  •  {'  •  '.join(badges)}",
+        "description": NL.join([
+            f"**Price:** `${r['price']:,.2f}` | **Fib {r['fib']:.1f}%:** `${r['fib_px']:,.2f}` | **Vol:** `{r['vol']:.1f}x`",
+            setup_line,
+            tp_line,
+            ind_line,
+            tip_line,
+        ]),
         "color": color,
     }
 
@@ -470,32 +475,34 @@ def main():
     now = dt.datetime.now(TZ)
     nl, ns = len(found["LONG"]), len(found["SHORT"])
 
-    for side, (dot, color, explain) in SIDES.items():
+    for idx, (side, (dot, color, explain)) in enumerate(SIDES.items()):
+        if idx > 0:
+            post({"content": "**━━━━━━━━━━━━━━━━━━━━━━**"})
+
         rows = found[side]
         desc_lines = [
-            f"📅 {now:%d/%m/%Y %H:%M} IL  |  נסרקו: **{scanned}** (`> $4B`)",
-            f"🟢 לונג: **{nl}**  |  🔴 שורט: **{ns}**",
+            f"📅 {now:%d/%m/%Y %H:%M} IL | נסרקו: **{scanned}** (`> $4B`)",
+            f"🟢 לונג: **{nl}** | 🔴 שורט: **{ns}**",
             explain,
         ]
         if not rows:
             desc_lines.append("")
-            desc_lines.append("אין סיגנלים.")
+            desc_lines.append("אין סיגנלים שעמדו בתנאי האיכות.")
 
         post({"embeds": [{
             "title": f"{dot} Fibonacci Reversal — {side.title()} [Daily]",
             "description": NL.join(desc_lines),
             "color": color,
-            "footer": {"text": "Fib 38.2/50/61.8 · Clean Embed Cards"},
+            "footer": {"text": "Fib 50/61.8 Focus · Clean Embed Cards"},
             "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
         }]})
 
         if rows:
             paste = ",".join(r["t"] for r in rows[:150])
-            post({"content": f"━━━━━━━━━━━━━━━━━━━━━━{NL}📋 **Tickers {side} ({len(rows)})**{NL}```{paste}```"})
-
-            for i in range(0, len(rows), 5):
-                embeds_batch = [build_stock_embed(r, color) for r in rows[i:i + 5]]
-                post({"embeds": embeds_batch})
+            post({"content": f"📋 **Tickers {side} ({len(rows)})**{NL}```{paste}```"})
+            for chunk_start in range(0, len(rows), 5):
+                embeds = [build_stock_embed(r) for r in rows[chunk_start:chunk_start + 5]]
+                post({"embeds": embeds})
 
 
 if __name__ == "__main__":
