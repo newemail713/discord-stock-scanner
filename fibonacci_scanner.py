@@ -13,7 +13,7 @@ import requests
 import yfinance as yf
 
 # ---- settings ---------------------------------------------------------------
-WEBHOOK_URL = "https://discord.com"
+WEBHOOK_URL = "https://discord.com/api/webhooks/1579629217866584114/JxJ86uSZihOlHajMOVkGz-VqrkEgc3DqppPhM0OiXMNknHJ0e1iDxYBxiXMGtUxbPFex"
 BOT_NAME = "StratNinja_Fibonacci"
 MIN_PRICE, MAX_PRICE = 5, 2000
 MIN_MCAP = 4_000_000_000
