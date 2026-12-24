@@ -11,7 +11,7 @@ import requests
 import yfinance as yf
 
 # ---- settings ---------------------------------------------------------------
-WEBHOOK_URL = "https://discord.com_"
+WEBHOOK_URL = "https://discord.com/api/webhooks/1570177602956697650/AM1fTJP8LAtmdr9fMeHpEfr0l3DU_kZKgcFbhdkA-f9c62xB0DBEv2sS6fR1bFmM981_"
 BOT_NAME = "DAILY_REVERSAL"
 MIN_PRICE, MAX_PRICE = 5, 2000
 MIN_MCAP = 4_000_000_000
