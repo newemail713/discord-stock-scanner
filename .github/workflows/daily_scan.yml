@@ -1,11 +1,6 @@
 name: Daily Stock Scanners
 
 on:
-  schedule:
-    - cron: '08 8 * * 1-5'
-    - cron: '08 13 * * 1-5'
-    - cron: '36 3 * * *'
-    - cron: '28 21 * * 1-5'
   workflow_dispatch:
 
 permissions:
